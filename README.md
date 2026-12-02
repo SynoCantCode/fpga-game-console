@@ -4,6 +4,10 @@ A 32-bit 3D game console built on an FPGA. The GPU, display output and memory sy
 
 This repo only shows the hardware side and it is still in progress.
 
+## Progress reports
+
+- [Progress Report 1, early December 2026](docs/progress/progress-report-1.pdf) (PDF): what was built from 6 November to 2 December, how it is checked, the language and the controllers, and what's next
+
 ## Board
 
 Sipeed Tang Mega 138K Dock
