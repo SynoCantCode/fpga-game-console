@@ -47,12 +47,13 @@ The GPU is tile based and split in two halves.
 - depth buffering
 - 2x anti-aliasing
 - smooth shading
-- lighting
+- lighting (2 suns and 2 lamps) with shine highlights
 - fog
+- textures: perspective-correct, up to 1024 x 1024, mipmaps, 16-bit formats, a 32 KB texture cache
+- reflections of the surroundings (a sphere map) on rounded things
+- clipping (triangles that cross the edge of the view are cut, not dropped)
 - transparency (normal and additive)
 - about 30,000 triangles a frame at 60 fps
-
-Textures are being worked on.
 
 ![Transparency: glass, water and a fading pane](docs/images/transparency.png)
 
