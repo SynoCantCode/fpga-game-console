@@ -58,7 +58,7 @@ Textures are being worked on.
 - hardware/io
 - hardware/debug
 
-Each one has a test folder with test benches. The language and controller folders are empty for now.
+Each one has a test folder with test benches. The controller folder is empty for now.
 
 ## Notes
 
