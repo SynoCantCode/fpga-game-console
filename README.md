@@ -8,6 +8,12 @@ This repo only shows the hardware side and it is still in progress.
 
 - [Progress Report 1, early December 2026](docs/progress/progress-report-1.pdf) (PDF): what was built from 6 November to 2 December, how it is checked, the language and the controllers, and what's next
 
+## Hardware manual
+
+- [Console Hardware Architecture](docs/hardware/hardware-architecture.pdf) (PDF): how every part of the hardware works, module by module, from the Verilog itself
+- [GPU poster, cell by cell](docs/hardware/gpu-poster-cells.pdf) (PDF): the whole GPU as 115,909 cells and 285,126 connections, generated from the Verilog. Zoom in
+- [GPU poster, module by module](docs/hardware/gpu-poster-modules.pdf) (PDF): all 134 module instances and 1,658 named wires
+
 ## Board
 
 Sipeed Tang Mega 138K Dock
