@@ -2,6 +2,10 @@
 
 A 32-bit 3D game console built on an FPGA. The GPU, display output and memory system are written in Verilog. It runs on a real board and draws to a TV over HDMI.
 
+![The whole GPU, cell by cell](docs/images/gpu-cells.jpg)
+
+*The whole GPU as 115,909 cells, generated from the Verilog: the back half (tiles, raster, textures, blend, write-out) on the left, projection on the right.*
+
 This repo only shows the hardware side and it is still in progress.
 
 ## Progress reports
@@ -45,9 +49,14 @@ The GPU is tile based and split in two halves.
 - smooth shading
 - lighting
 - fog
+- transparency (normal and additive)
 - about 30,000 triangles a frame at 60 fps
 
 Textures are being worked on.
+
+![Transparency: glass, water and a fading pane](docs/images/transparency.png)
+
+*Transparency preview from the GPU's model while it was being planned: glass at 40%, water, and a pane fading from 100% to 0%. Solid things are drawn first, then the see-through ones from far to near.*
 
 ## Folders
 
