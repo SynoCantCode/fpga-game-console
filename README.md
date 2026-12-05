@@ -17,6 +17,7 @@ This repo only shows the hardware side and it is still in progress.
 - [Console Hardware Architecture](docs/hardware/hardware-architecture.pdf) (PDF): how every part of the hardware works, module by module, from the Verilog itself
 - [GPU poster, cell by cell](docs/hardware/gpu-poster-cells.pdf) (PDF): the whole GPU as 115,909 cells and 285,126 connections, generated from the Verilog. Zoom in
 - [GPU poster, module by module](docs/hardware/gpu-poster-modules.pdf) (PDF): all 134 module instances and 1,658 named wires
+- [Console Wiring Guide](docs/hardware/wiring-guide.pdf) (PDF): how the SD card, the clock, the front-panel chip and the wireless chip connect to the board, wire by wire, with the board test results
 
 ## Board
 
