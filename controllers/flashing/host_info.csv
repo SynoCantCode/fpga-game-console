@@ -1,0 +1,2 @@
+role,binary_id,mac,notes
+console host C6,0000 0001,10:BD:A3:xx:xx:xx,the XIAO on the board PMOD 1 (COM8); read with esptool read-mac 12-09

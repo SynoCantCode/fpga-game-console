@@ -73,7 +73,7 @@ The GPU is tile based and split in two halves.
 - hardware/io
 - hardware/debug
 
-Each one has a test folder with test benches. The controller folder is empty for now.
+Each one has a test folder with test benches. The controllers folder has the wireless controllers' firmware (the controller and the console's own C6) and flash.sh, which sets each controller up (build with PlatformIO: `pio run` in either folder).
 
 ## Notes
 

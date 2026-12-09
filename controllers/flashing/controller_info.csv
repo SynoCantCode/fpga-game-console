@@ -1,0 +1,2 @@
+number,binary,mac,center_x,center_y,flashed,notes
+1,0001,10:BD:A3:xx:xx:xx,1678,1698,yes (12-09),hand-wired reference; number + centre saved in its nvs
