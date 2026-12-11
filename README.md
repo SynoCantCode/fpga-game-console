@@ -11,6 +11,7 @@ This repo only shows the hardware side and it is still in progress. The console'
 ## Progress reports
 
 - [Progress Report 1, early December 2026](docs/progress/progress-report-1.pdf) (PDF): what was built from 6 November to 2 December, how it is checked, the language and the controllers, and what's next
+- [Progress Report 2, 11 December 2026](docs/progress/progress-report-2.pdf) (PDF): 3 to 11 December: known good builds 14 to 18, the kernel and SD card, the wireless controllers, the GPU driver and the first games in Rivet (18,432 triangles at 60 fps), what really limits the triangle count, and two bugs found on the TV
 
 ## Hardware manual
 
