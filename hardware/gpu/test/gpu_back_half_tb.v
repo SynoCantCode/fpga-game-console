@@ -1,13 +1,24 @@
 // gpu_back_half_tb.v
-// tests the gpus whole back half, cards and shelves in fake DDR3 to pixels in the frame buffer
-// the test plays the front half and a model draws the same triangles to compare every pixel
+// Test for the GPU's whole back half: cards + shelves in (fake) DDR3 -> controller -> card_prep -> raster ->
+// tile_memory -> write-out -> the frame buffer in (fake) DDR3, through the real arbiter, with a display competing.
+// The test plays the FRONT HALF: it makes triangles (corners in 1/16-pixel steps, some reaching off the screen),
+// writes each one's card (as setup will) and puts its number on the shelf of every tile its box touches (as binning
+// will). A model draws the same triangles over the whole screen with the plain formula, at each pixel's SPP = 2
+// sample points (2x anti-aliasing; was 4x), and averages each pixel's samples the way the write-out does.
+// Checks, for two frames in a row (different triangles each time):
+//   1. every one of the 921,600 pixels of the frame buffer matches the model
+//   2. no handshake mistakes at the memory controller
+// Then a third frame: 120 tiny triangles crowded into one tile (the case where waiting for cards from DDR3 hurts
+// most), checked the same way, and timed.
+// (Small shelves here, 16 bursts = 127 numbers per tile, so the fake memory stays small; the real ones are 4,096.)
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module gpu_back_half_tb;
 
     localparam FRAME_BURSTS = 115_200;               // 1280 x 720 / 8
     localparam SHELF_BURSTS = 16;
-    localparam SHELVES_START = FRAME_BURSTS;          // frame buffer at 0 then the shelves then the cards
+    localparam SHELVES_START = FRAME_BURSTS;          // the frame buffer at 0, then the shelves, then the cards
     localparam CARDS_START = SHELVES_START + 460 * SHELF_BURSTS;
     localparam MAX_CARDS = 256;
     localparam BLOCKS = CARDS_START + MAX_CARDS * 8;
@@ -17,7 +28,7 @@ module gpu_back_half_tb;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // the back half
+    // ---- the back half ----
     reg frame_start = 0;
     reg [31:0] clear_colour = 32'hFFAC_C6D6;
     wire frame_done, busy;
@@ -26,13 +37,14 @@ module gpu_back_half_tb;
 
     gpu_back_half #(.SHELF_BURSTS(SHELF_BURSTS)) gpu (
         .fog_colour(24'd0), .fog_table_write(1'b0), .fog_table_row(8'd0), .fog_table_word(16'd0),
+        .texture_slot_write(1'b0), .texture_slot_number(8'd0), .texture_slot_description(42'd0), .texture_error(), .speed_a(1'b1), .speed_b(1'b1),
         .clk(clk), .reset(reset),
         .frame_start(frame_start), .shelves_start(SHELVES_START[24:0]), .cards_start(CARDS_START[24:0]),
         .frame_buffer_start(25'd0), .clear_colour(clear_colour), .frame_done(frame_done), .busy(busy),
         .mem_req(req[2]), .mem_cmd(gpu_cmd), .mem_addr(gpu_addr), .mem_wr_data(gpu_data), .mem_wr_mask(gpu_mask),
         .mem_grant(grant[2]), .mem_rd_valid(rd_valid[2]), .mem_rd_data(rd_data));
 
-    // arbiter, fake memory and a display on port 1
+    // ---- the arbiter, the fake memory, a display at the real pace on port 1 ----
     wire calibrated, cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, mem_rd_valid;
     wire [2:0] cmd;  wire [28:0] addr;  wire [255:0] wr_data, mem_rd_data;  wire [31:0] wr_data_mask;
 
@@ -65,7 +77,7 @@ module gpu_back_half_tb;
         .wr_data_rdy(wr_data_rdy), .wr_data_en(wr_data_en), .wr_data_end(wr_data_end), .wr_data(wr_data),
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data));
 
-    // helpers
+    // ---- helpers ----
     integer failures = 0, wrong = 0;
 
     task check(input [8*60-1:0] what, input integer got_value, input integer expected);
@@ -77,12 +89,12 @@ module gpu_back_half_tb;
         begin @(posedge clk); #1; end
     endtask
 
-    // the model, whole screen with SPP samples per pixel
-    localparam SPP = 2;                                          // 2x aa
+    // ---- the model: the whole screen, SPP samples per pixel: [(y * 1280 + x) * SPP + sample] ----
+    localparam SPP = 2;                                          // 2x anti-aliasing
     reg [31:0] model_colour [0:1280*720*SPP-1];
     reg [31:0] model_depth  [0:1280*720*SPP-1];
 
-    // sample points in 1/16 pixel from the pixel center
+    // the SPP sample points, in 1/16 pixel from the pixel's centre (the same as card_prep's: (-4, -4), (4, 4))
     function integer sample_dx(input integer sm);
         sample_dx = (sm == 0) ? -4 : 4;
     endfunction
@@ -90,7 +102,7 @@ module gpu_back_half_tb;
         sample_dy = (sm == 0) ? -4 : 4;
     endfunction
 
-    // the pixel the write-out should send, the average of its samples
+    // the pixel the write-out should send: each byte (channel) the average of the SPP samples, (sum + SPP / 2) / SPP
     function [31:0] model_pixel(input integer x, input integer y);
         integer ch, sm, sum;
         begin
@@ -102,7 +114,7 @@ module gpu_back_half_tb;
         end
     endfunction
 
-    // the front half, done by the test
+    // ---- the front half, played by the test ----
     function integer edge_at(input integer xi, input integer yi, input integer xj, input integer yj,
                              input integer px, input integer py);
         edge_at = (xj - xi) * (py - yi) - (yj - yi) * (px - xi);
@@ -115,7 +127,7 @@ module gpu_back_half_tb;
     integer shelf_entry [0:459][0:126];
     integer cards_made;
 
-    // one triangle, makes its card, bins it and the model draws it
+    // one triangle: corners in 1/16 pixel (screen coordinates). Makes its card, bins it, and the model draws it
     task front_half_triangle(input integer x0, input integer y0, input integer x1, input integer y1,
                              input integer x2, input integer y2,
                              input [31:0] z0, input signed [31:0] za, input signed [31:0] zb,
@@ -145,7 +157,7 @@ module gpu_back_half_tb;
             if (left < 0) left = 0;  if (top < 0) top = 0;
             if (right > 1279) right = 1279;  if (bottom > 719) bottom = 719;
             if (area > 0 && left <= right && top <= bottom && cards_made < MAX_CARDS) begin
-                // setups job, each edge value at pixel 0 0 center and its steps per pixel
+                // setup's job: each fence's score at pixel (0, 0)'s centre, and its changes per pixel
                 for (t = 0; t < 3; t = t + 1) begin
                     c[t] = edge_at(vx[(t + 1) % 3], vy[(t + 1) % 3], vx[(t + 2) % 3], vy[(t + 2) % 3], 8, 8);
                     a[t] = -(vy[(t + 2) % 3] - vy[(t + 1) % 3]) * 16;
@@ -158,25 +170,25 @@ module gpu_back_half_tb;
                 card[264 +: 32] = z0;  card[296 +: 32] = za;  card[328 +: 32] = zb;
                 card[360 +: 16] = left;  card[376 +: 16] = right;  card[392 +: 16] = top;  card[408 +: 16] = bottom;
                 card[424 +: 32] = colour;
-                card[456 +: 8] = {4'b0001, 1'b0, switches};      // slot A used plus the 3 switches
+                card[456 +: 8] = {4'b0001, 1'b0, switches};      // slot A used; the 3 switches
                 n = cards_made;  cards_made = cards_made + 1;
                 memory.memory[CARDS_START + n * 8]     = card[255:0];
                 memory.memory[CARDS_START + n * 8 + 1] = card[511:256];
-                // binnings job, card number onto the shelf of every tile its box touches
+                // binning's job: the card's number on the shelf of every tile its box touches
                 for (ty = top / 32; ty <= bottom / 32; ty = ty + 1)
                     for (tx = left / 64; tx <= right / 64; tx = tx + 1) begin
                         shelf_entry[ty * 20 + tx][shelf_count[ty * 20 + tx]] = n;
                         shelf_count[ty * 20 + tx] = shelf_count[ty * 20 + tx] + 1;
                     end
-                // model draws it at each sample point
+                // the model draws it, at each pixel's SPP sample points (a / 16 and b / 16 per 1/16 pixel: exact)
                 for (y = top; y <= bottom; y = y + 1)
                     for (x = left; x <= right; x = x + 1)
                         for (sm = 0; sm < SPP; sm = sm + 1) begin
                             k0 = c[0] + a[0] * x + b[0] * y + (a[0] * sample_dx(sm) + b[0] * sample_dy(sm)) / 16;
                             k1 = c[1] + a[1] * x + b[1] * y + (a[1] * sample_dx(sm) + b[1] * sample_dy(sm)) / 16;
                             k2 = c[2] + a[2] * x + b[2] * y + (a[2] * sample_dx(sm) + b[2] * sample_dy(sm)) / 16;
-                            dz = (za * sample_dx(sm) + zb * sample_dy(sm) + 8) >>> 4;    // signed so >>> keeps the sign
-                            pz = z0 + za * x + zb * y + dz;
+                            dz = (za * sample_dx(sm) + zb * sample_dy(sm) + 8) >>> 4;    // (a signed integer:
+                            pz = z0 + za * x + zb * y + dz;                                    //  >>> keeps the sign)
                             at = (y * 1280 + x) * SPP + sm;
                             if (k0 >= 0 && k1 >= 0 && k2 >= 0 && (!switches[0] || pz > model_depth[at])) begin
                                 if (switches[2]) model_colour[at] = colour;
@@ -187,7 +199,7 @@ module gpu_back_half_tb;
         end
     endtask
 
-    // write every tiles shelf into the fake memory, word 0 is the count
+    // write every tile's shelf into the fake memory: word 0 = the count, then the numbers
     task write_shelves;
         integer s, w, burst;
         reg [255:0] word;
@@ -202,7 +214,7 @@ module gpu_back_half_tb;
             end
     endtask
 
-    // fresh frame, empty shelves, no cards, model back to the background
+    // a fresh frame: empty shelves, no cards, the model back to the background
     task new_frame;
         integer i;
         begin
@@ -212,14 +224,14 @@ module gpu_back_half_tb;
         end
     endtask
 
-    // random triangles, a few big, many small, some reaching off the screen
+    // random triangles: a few big ones, many medium and small, some reaching off the screen
     task make_random_triangles;
         integer n, cx, cy, size;
         reg [2:0] sw;
         for (n = 0; n < TRIANGLES; n = n + 1) begin
             size = (n < 4) ? 700 : (n < 25) ? 160 : 30;
             cx = ($urandom % 1400) - 60;  cy = ($urandom % 840) - 60;
-            sw = {($urandom % 6) != 0, ($urandom % 4) != 0, ($urandom % 5) != 0};   // color write, depth write, depth test
+            sw = {($urandom % 6) != 0, ($urandom % 4) != 0, ($urandom % 5) != 0};   // colour write, depth write, test
             front_half_triangle(
                 (cx + ($urandom % (2 * size)) - size) * 16 + $urandom % 16, (cy + ($urandom % (2 * size)) - size) * 16 + $urandom % 16,
                 (cx + ($urandom % (2 * size)) - size) * 16 + $urandom % 16, (cy + ($urandom % (2 * size)) - size) * 16 + $urandom % 16,
@@ -256,7 +268,8 @@ module gpu_back_half_tb;
 
     integer f, used, i, sx, sy;
 
-    // time the crowded tile and how much of it the raster was drawing
+    // timing the crowded tile (tile 105 = column 5, row 5): from its start to its swap, and how many of those clocks
+    // the raster was actually drawing (the rest it spent waiting for cards)
     integer crowded_start = 0, crowded_clocks = 0, crowded_drawing = 0;
     reg [7:0] last_index = 0;
     reg in_crowded = 0;
@@ -277,7 +290,6 @@ module gpu_back_half_tb;
         tick; reset = 0;
         wait (calibrated); tick;
 
-        // two frames of random triangles
         for (f = 1; f <= 2; f = f + 1) begin
             new_frame;
             make_random_triangles;
@@ -289,10 +301,10 @@ module gpu_back_half_tb;
             check("pixels different from the model (of 921,600)", wrong, 0);
         end
 
-        // third frame, many tiny triangles in one tile
+        // 3. many tiny triangles in one tile
         new_frame;
         for (i = 0; i < 120; i = i + 1) begin
-            sx = (320 + ($urandom % 58)) * 16;  sy = (320 + ($urandom % 58)) * 16;     // corners close together
+            sx = (320 + ($urandom % 58)) * 16;  sy = (320 + ($urandom % 58)) * 16;     // corners within ~5 pixels
             front_half_triangle(sx, sy, sx + 16 + $urandom % 80, sy + $urandom % 40, sx + $urandom % 40, sy + 16 + $urandom % 80,
                                 $urandom, 0, 0, $urandom, 3'b111);
         end
@@ -314,7 +326,6 @@ module gpu_back_half_tb;
         $finish;
     end
 
-    // watchdog
     initial begin
         #400_000_000;
         $display("  FAIL  stuck: controller state %0d, tile %0d, time %0d ns", gpu.controller.state,

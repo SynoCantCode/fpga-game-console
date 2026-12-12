@@ -1,19 +1,30 @@
 // tile_memory_tb.v
-// test for tile_memory, the 64x32 tile with two sides, colour and depth
-// a plain array model says what every read should return
+// Test for tile_memory.v (the whole 64 x 32 tile: two sides, colour + depth, SLOTS banks each).
+// 2x ANTI-ALIASING (2026-11-12; was 4x): each pixel has SPP = 2 samples, so a quad has SLOTS = 8 slots
+// (slot = pixel x SPP + sample).
+// A model (plain arrays, one entry per slot of each side) says what every read should return. Checks:
+//   1. start-up wipe: after a write-out pass on each side, every sample is the background colour with depth 0
+//   2. all SLOTS slots of a quad are written in one clock; a slot whose enable is 0 is left alone
+//   3. colour and depth can be written separately (e.g. see-through water: colour yes, depth no)
+//   4. reading a quad gives the right colours and depths, in the right slots
+//   5. swap + write-out: the finished tile comes out exactly, and is wiped behind it,
+//      WHILE the lanes draw into the other side at random the whole time (both sides busy every clock)
+//   6. several tiles in a row, swapping each time: every tile comes out right, none leaks into the next
+//   7. positions: sample s of the pixel at (x, y) lands in slot {y[0], x[0]} x SPP + s, quad {y[4:1], x[5:1]}
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module tile_memory_tb;
-    localparam SLOTS = 8, SPP = 2;                 // 4 pixels x 2 samples per quad
+    localparam SLOTS = 8, SPP = 2;                 // 2x anti-aliasing: 4 pixels x 2 samples per quad
 
     reg clk = 0;
     always #5 clk = ~clk;
     reg reset = 1;
 
     reg swap = 0;
-    reg [31:0] clear_colour = 32'hFF_AC_C6_D6;     // sky blue 0xAARRGGBB
+    reg [31:0] clear_colour = 32'hFF_AC_C6_D6;     // a sky blue, 0xAARRGGBB
     reg [9:0] draw_read_quad = 0, draw_write_quad = 0, out_quad = 0;
-    reg [9:0] colour_write_quad = 0;                 // colour writes have their own quad
+    reg [9:0] colour_write_quad = 0;                 // (the colour writes' own quad: 2026-11-12)
     reg [SLOTS-1:0] colour_write_enable = 0, depth_write_enable = 0;
     reg [SLOTS*32-1:0] draw_write_colour = 0, draw_write_depth = 0;
     reg out_take = 0;
@@ -21,16 +32,16 @@ module tile_memory_tb;
 
     tile_memory memory (
         .clk(clk), .reset(reset), .swap(swap), .clear_colour(clear_colour),
-        .draw_read_quad(draw_read_quad), .draw_read_colour(draw_read_colour), .draw_read_depth(draw_read_depth),
+        .draw_read_quad(draw_read_quad), .colour_read_quad(draw_read_quad), .draw_read_colour(draw_read_colour), .draw_read_depth(draw_read_depth),
         .draw_write_quad(draw_write_quad), .colour_write_quad(colour_write_quad), .colour_write_enable(colour_write_enable),
         .depth_write_enable(depth_write_enable), .draw_write_colour(draw_write_colour),
         .draw_write_depth(draw_write_depth),
         .out_quad(out_quad), .out_take(out_take), .out_colour(out_colour));
 
-    // model, side s quad q slot l at [s*512*SLOTS + q*SLOTS + l]
+    // ---- The model: side s, quad q, slot l at [s x 512 x SLOTS + q x SLOTS + l] ----
     reg [31:0] model_colour [0:2*512*SLOTS-1];
     reg [31:0] model_depth  [0:2*512*SLOTS-1];
-    integer drawing = 0;                 // side the model thinks is drawing
+    integer drawing = 0;                 // which side the model thinks is drawing
 
     integer failures = 0, wrong = 0;
 
@@ -50,7 +61,7 @@ module tile_memory_tb;
         end
     endtask
 
-    // the models slots of a quad packed like the wires, slot 0 lowest
+    // the model's SLOTS slots of a quad, packed like the wires (slot 0 lowest)
     function [SLOTS*32-1:0] quad_colour(input integer side_number, input integer q);
         integer k;
         for (k = 0; k < SLOTS; k = k + 1) quad_colour[k * 32 +: 32] = model_colour[side_number * (512 * SLOTS) + q * SLOTS + k];
@@ -65,18 +76,17 @@ module tile_memory_tb;
         for (k = 0; k < SLOTS; k = k + 1) random512[k * 32 +: 32] = $urandom;
     endfunction
 
-    // pick a random draw write for this clock
+    // pick a random draw write for this clock (and remember it, to update the model after the tick)
     task random_draw_write;
         begin
             draw_write_quad = $urandom % 512;
-            colour_write_quad = $urandom % 512;      // usually a different quad than the depth write
+            colour_write_quad = $urandom % 512;      // a different quad from the depth write's (most of the time)
             colour_write_enable = $urandom;
             depth_write_enable = $urandom;
             draw_write_colour = random512(0);
             draw_write_depth = random512(0);
         end
     endtask
-    // put that write in the model, call after the tick
     task model_draw_write;
         integer k;
         for (k = 0; k < SLOTS; k = k + 1) begin
@@ -96,8 +106,8 @@ module tile_memory_tb;
         begin swap = 1; tick; swap = 0; drawing = 1 - drawing; end
     endtask
 
-    // write out the side that isnt drawing and check all 512 quads
-    // draw_too = also draw and read the other side at random every clock
+    // One full write-out of the side that isn't drawing: take all 512 quads, check each, while the lanes draw at
+    // random into the drawing side (and read it back at random) every clock. Returns the wrong count in "wrong".
     task write_out_while_drawing(input draw_too);
         integer q;
         reg [SLOTS*32-1:0] wanted_out, wanted_colour, wanted_depth;
@@ -144,7 +154,7 @@ module tile_memory_tb;
         @(negedge clk);
         tick; reset = 0;
 
-        // test 1 startup wipe, write out both sides then everything is background with depth 0
+        // 1. the start-up wipe: write out side 1 (ignore what comes out: leftovers), swap, the same for side 0, swap
         for (i = 0; i < 512; i = i + 1) begin out_quad = i; out_take = 1; tick; model_wipe(1 - drawing, i); end
         out_take = 0; do_swap;
         for (i = 0; i < 512; i = i + 1) begin out_quad = i; out_take = 1; tick; model_wipe(1 - drawing, i); end
@@ -154,7 +164,7 @@ module tile_memory_tb;
         $display("Start-up wipe of both sides:");
         check("pixels not background / depth not 0", wrong, 0);
 
-        // test 2 random quad writes, some slots off, colour and depth separate, then read all back
+        // 2 + 3 + 4. the lanes write quads (some lanes off, colour and depth separately), then read them all back
         wrong = 0;
         for (i = 0; i < 5000; i = i + 1) begin random_draw_write; tick; model_draw_write; end
         colour_write_enable = 0; depth_write_enable = 0;
@@ -162,27 +172,27 @@ module tile_memory_tb;
         $display("5,000 random quad writes (slots on and off, colour and depth separately), all read back:");
         check("wrong pixels", wrong, 0);
 
-        // test 3 swap, write out the finished tile while the next one is drawn
+        // 5. swap: the finished tile is written out (and wiped) while the next one is drawn
         do_swap;
         wrong = 0;
         write_out_while_drawing(1);
         $display("Swap, then write out the finished tile while the next is drawn (both busy every clock):");
         check("wrong pixels (write-out and drawing side)", wrong, 0);
 
-        // test 4 several tiles in a row
+        // 6. several tiles in a row
         wrong = 0;
         for (t = 0; t < 6; t = t + 1) begin
             do_swap;
             write_out_while_drawing(1);
         end
         do_swap;
-        write_out_while_drawing(0);          // last tile written out alone
-        do_swap;                             // the wiped side is drawing now, must be all background
+        write_out_while_drawing(0);          // the last tile: written out alone
+        do_swap;                             // the side just wiped is drawing: it must be all background
         read_whole_drawing_side;
         $display("Six more tiles in a row, swapping each time, then one more write-out:");
         check("wrong pixels", wrong, 0);
 
-        // test 5 where sample s of pixel x y lives, write by position and read back by quad and slot
+        // 7. where sample s of pixel (x, y) lives: write single samples by position, read them back by quad and slot
         wrong = 0;
         for (i = 0; i < 300; i = i + 1) begin
             x = $urandom % 64; y = $urandom % 32; sample = $urandom % SPP;

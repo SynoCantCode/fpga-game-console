@@ -1,6 +1,8 @@
 // reciprocal_tb.v
-// test for reciprocal, sends lots of areas one per clock and checks area x (1 / area) comes out as 1
-// also holding advance at 0 must freeze everything
+// Test for reciprocal.v: thousands of areas (tiny to the largest a triangle can have), one per clock (the assembly
+// line kept full), and the answer checked: area x (1 / area) must come out as 1 to within one part in a billion.
+// Also: holding "advance" at 0 must freeze everything.
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module reciprocal_tb;
@@ -21,18 +23,18 @@ module reciprocal_tb;
         else begin $display("  FAIL  %0s: got %0d, expected %0d", what, got_value, expected); failures = failures + 1; end
     endtask
 
-    // the areas sent in order so each answer can be matched with its question
+    // the areas sent, in order, so each answer can be matched with its question 11 clocks later
     reg [35:0] sent [0:9999];
     integer n_sent = 0, n_checked = 0, bad = 0, worst_shift = 0;
     reg [127:0] product, one, error;
 
-    // check one answer, area x r should be 2^(35 + p)
+    // check one answer: area x r should be 2^(35 + p)
     task check_answer(input [35:0] a);
         begin
             product = a * r;
             one = 128'd1 << (35 + p);
             error = (product > one) ? product - one : one - product;
-            if ((error << 30) > one) begin                    // off by more than 1 part in 2^30
+            if ((error << 30) > one) begin                    // more than 1 part in 2^30 (about a billionth)
                 if (bad < 5) $display("        area %0d: r = %0d, p = %0d (off by %0d / 2^%0d)", a, r, p, error, 35 + p);
                 bad = bad + 1;
             end
@@ -44,7 +46,7 @@ module reciprocal_tb;
 
     initial begin
         $display("reciprocal test: 1 / area by Newton's method, an answer every clock");
-        // every power of 2 and its neighbours then random ones of every size
+        // the areas: every power of 2 and its neighbours, then random ones of every size
         for (k = 0; k < 36; k = k + 1) begin
             sent[n_sent] = 36'd1 << k;  n_sent = n_sent + 1;
             sent[n_sent] = (36'd1 << k) + 1;  n_sent = n_sent + 1;
@@ -56,12 +58,12 @@ module reciprocal_tb;
             n_sent = n_sent + 1;
         end
 
-        // push one per clock, answers come out 11 clocks later
+        // push one per clock; answers come out 11 clocks later
         for (i = 0; i < n_sent + 11; i = i + 1) begin
             @(negedge clk);
             if (i < n_sent) area = sent[i];
             if (i >= 11) check_answer(sent[i - 11]);
-            if (i == 5000) begin                   // freeze for a while in the middle
+            if (i == 5000) begin                   // freeze for a while in the middle: nothing may change
                 advance = 0;
                 repeat (20) @(negedge clk);
                 advance = 1;

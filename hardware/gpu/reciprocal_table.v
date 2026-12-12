@@ -1,5 +1,8 @@
-// reciprocal_table.v
-// first guess for the reciprocal unit, 1/m for m from 1 to 2 in 512 rows
+// reciprocal_table.v  (made by make_reciprocal_table.py: change that, not this)
+// The reciprocal unit's first guess: 1 / m for m between 1 and 2, in 512 rows.
+// index = the 9 bits of m right after its leading 1 (row i covers m = 1 + i/512 ... 1 + (i+1)/512).
+// value = 1 / (the middle of the row), with 17 bits after the point (between 0.5 and 1): off by at most 1 / 1,024.
+// The answer comes out one clock after the index goes in (on a tick with enable = 1), like a block RAM.
 
 module reciprocal_table (
     input wire clk,

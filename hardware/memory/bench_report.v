@@ -1,14 +1,20 @@
-// bench_report.v
-// sends the ddr3 benchmark results to the pc over serial every 2 seconds
-// one line per test, B + test number + space + its ticks as 8 hex digits, then END
+//bench_report.v
+//Sends the DDR3 benchmark's results to the PC over the serial line, every 2 seconds once they're ready:
+//  B0 00001003
+//  B1 0000104A
+//  ...
+//  BF 00010A3C
+//  END
+//"B" + the test number (one hex digit) + a space + its ticks (8 hex digits, biggest first) + a new line (CR LF).
+//(hardware/tools/bench_decode.py turns this into a table.)
 
 module bench_report #(
-    parameter TICKS_BETWEEN = 200_000_000    // 2 seconds at 100 MHz
+    parameter TICKS_BETWEEN = 200_000_000    //2 seconds at 100 MHz
 ) (
     input wire clk,
     input wire reset,
-    input wire done,                         // 1 = results are ready
-    input wire [32*16-1:0] results,          // test k is at bits k*32
+    input wire done,                         //from the benchmark: 1 = the results are ready
+    input wire [32*16-1:0] results,          //test k's ticks in bits k*32 .. k*32+31
     input wire uart_busy,
     output wire uart_send,
     output wire [7:0] uart_byte
@@ -17,18 +23,18 @@ module bench_report #(
 localparam CR = 8'd13;
 localparam LF = 8'd10;
 
-// one hex digit as its character
+//One hex digit (0..15) as its character
 function [7:0] hex_char(input [3:0] digit);
     hex_char = (digit < 10) ? ("0" + digit) : ("A" + digit - 10);
 endfunction
 
-// which line (0-15 = a test, 16 = END) and which character in it
+//Where the reporter is: which line (0-15 = a test, 16 = "END") and which character in it (0-12)
 reg sending;
 reg [4:0] line;
 reg [3:0] pos;
 reg [27:0] wait_ticks;
 
-// this lines number
+//This line's number: test `line`'s ticks (a plain choice of 16, one fixed place each)
 reg [31:0] value;
 integer k;
 always @(*) begin
@@ -37,7 +43,7 @@ always @(*) begin
         if (k == line) value = results[k*32 +: 32];
 end
 
-// the character at (line, pos)
+//The character at (line, pos)
 reg [7:0] ch;
 always @(*) begin
     if (line == 16) begin
@@ -55,7 +61,7 @@ always @(*) begin
             2: ch = " ";
             11: ch = CR;
             12: ch = LF;
-            default: ch = hex_char(value[4*(10 - pos) +: 4]);   // pos 3 is the biggest digit
+            default: ch = hex_char(value[4*(10 - pos) +: 4]);   //pos 3 = the biggest digit ... pos 10 = the smallest
         endcase
     end
 end

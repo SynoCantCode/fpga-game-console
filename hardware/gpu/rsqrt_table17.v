@@ -1,11 +1,15 @@
-// rsqrt_table17.v
-// first guess for the inverse square root unit, 1/sqrt(m) for m from 1 to 4, 17 bits
+// rsqrt_table17.v  (made by make_rsqrt_table.py: change that, not this)
+// The inverse square root unit's first guess: 1 / sqrt(m) for m between 1 and 4.
+// index = m's top 8 bits (m in Q2.30, so 64 .. 255; row i covers m = i/64 ... (i+1)/64).
+// value = 1 / sqrt(the middle of the row), with 17 bits after the point (between 0.5 and 1).
+// The answer comes out one clock after the index goes in (on a tick with enable = 1), like a block RAM.
 
 module rsqrt_table17 (
     input wire clk,
     input wire enable,
     input wire [7:0] index,
-    output reg [16:0] value /* synthesis syn_romstyle = "logic" */   // built from logic not block ram
+    output reg [16:0] value /* synthesis syn_romstyle = "logic" */   //(2026-11-15: from logic, not a block RAM: its read
+                                           // output was slow into the next multiply, 0.1 ns to spare)
 );
 
 always @(posedge clk) if (enable) begin

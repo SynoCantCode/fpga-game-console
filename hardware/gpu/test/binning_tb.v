@@ -1,21 +1,28 @@
 // binning_tb.v
-// tests binning.v through the real arbiter into a fake memory
-// the test sends cards and keeps its own list of what every shelf should hold
-// small shelves here so one can be filled up
+// Test for binning.v on the real memory path: binning -> memory_arbiter (port 2) -> fake memory controller, with a
+// display competing on port 1. The test sends cards (numbers + boxes) and keeps its own list of what every shelf
+// should hold. The shelves' memory starts full of junk (0xFFFF...), so a shelf only passes if binning really wrote
+// its count and its numbers. Checks:
+//   1. frame 1: 120 cards, boxes from one tile to the whole screen: every shelf's count and numbers, in order
+//   2. frame 2: other cards on top of frame 1's shelves: the counts start again from 0, no old numbers counted
+//   3. frame 3: too many cards on one tile: the shelf keeps the first ones, "overflow" goes up
+//   4. no handshake mistakes, and the speed (clocks per tile visited)
+// (Small shelves here, 16 bursts = 127 numbers, so a shelf can be filled in the test; the real ones are 4,096.)
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module binning_tb;
 
     localparam SHELF_BURSTS = 16;
     localparam CAPACITY = SHELF_BURSTS * 8 - 1;      // 127
-    localparam BLOCKS = 460 * SHELF_BURSTS;          // shelves start at burst 0
+    localparam BLOCKS = 460 * SHELF_BURSTS;          // the shelves start at burst 0
     localparam FRAME_BURSTS = 115_200;
 
     reg clk = 0;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // binning
+    // ---- binning ----
     reg frame_begin = 0, frame_end = 0;
     wire frame_finished, busy, overflow;
     reg card_valid = 0;  wire card_ready;
@@ -33,7 +40,7 @@ module binning_tb;
         .mem_req(req[2]), .mem_cmd(bin_cmd), .mem_addr(bin_addr), .mem_wr_data(bin_data), .mem_wr_mask(bin_mask),
         .mem_grant(grant[2]));
 
-    // arbiter, fake memory and a display on port 1
+    // ---- the arbiter, the fake memory, a display at the real pace on port 1 ----
     wire calibrated, cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, mem_rd_valid;
     wire [2:0] cmd;  wire [28:0] addr;  wire [255:0] wr_data, mem_rd_data;  wire [31:0] wr_data_mask;
 
@@ -66,7 +73,7 @@ module binning_tb;
         .wr_data_rdy(wr_data_rdy), .wr_data_en(wr_data_en), .wr_data_end(wr_data_end), .wr_data(wr_data),
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data));
 
-    // helpers
+    // ---- helpers ----
     integer failures = 0, wrong = 0;
 
     task check(input [8*60-1:0] what, input integer got_value, input integer expected);
@@ -78,7 +85,7 @@ module binning_tb;
         begin @(posedge clk); #1; end
     endtask
 
-    // the tests own list of what every shelf should hold
+    // ---- the test's own list of what every shelf should hold ----
     integer want_count [0:459];
     integer want_entry [0:459][0:CAPACITY-1];
     integer visits = 0;
@@ -92,7 +99,7 @@ module binning_tb;
         end
     endtask
 
-    // send one card back to back, box in pixels
+    // send one card (box in pixels, already cut to the screen); held up back to back like a busy setup stage
     task send_card(input integer n, input integer l, input integer r, input integer t, input integer b);
         integer tx, ty;
         begin
@@ -116,17 +123,17 @@ module binning_tb;
             card_valid = 0;
             frame_end = 1; tick; frame_end = 0;
             while (!frame_finished) tick;
-            repeat (8) tick;   // let the last writes land
+            repeat (8) tick;   // the last writes may still be in the arbiter's output buffer for a clock or two
         end
     endtask
 
-    // fill the shelves with junk so only what binning writes can pass
+    // fill the shelves' memory with junk, so only what binning writes can pass
     task junk_shelves;
         integer i;
         for (i = 0; i < BLOCKS; i = i + 1) memory.memory[i] = {8{32'hFFFF_FFFF}};
     endtask
 
-    // read every shelf back and compare with the list
+    // read every shelf back from the fake memory and compare with the list
     task check_shelves;
         integer t, k, word;
         reg [255:0] burst;
@@ -159,11 +166,11 @@ module binning_tb;
         wait (calibrated); tick;
         junk_shelves;
 
-        // test 1 120 cards of every size
+        // 1. 120 cards of every size
         new_frame;
         start_clock = $time / 10;
         for (n = 0; n < 120; n = n + 1) begin
-            w = (n % 10 == 0) ? 1279 : (n % 3 == 0) ? 300 : 40;     // a few whole screen, some big, most small
+            w = (n % 10 == 0) ? 1279 : (n % 3 == 0) ? 300 : 40;     // a few whole-screen, some big, most small
             h = (n % 10 == 0) ? 719  : (n % 3 == 0) ? 200 : 30;
             l = $urandom % 1280;  t = $urandom % 720;
             r = l + $urandom % (w + 1);  b = t + $urandom % (h + 1);
@@ -180,7 +187,7 @@ module binning_tb;
         check("overflow (should stay down)", overflow, 0);
         $display("  (speed: %0d clocks for %0d tile visits)", clocks, visits);
 
-        // test 2 a second frame on top, counts start again from 0
+        // 2. a second frame on top: counts start again from 0
         new_frame;
         for (n = 0; n < 60; n = n + 1) begin
             l = $urandom % 1280;  t = $urandom % 720;
@@ -193,7 +200,7 @@ module binning_tb;
         $display("Frame 2: 60 other cards on top of frame 1's shelves:");
         check("wrong counts or numbers on the shelves", wrong, 0);
 
-        // test 3 too many cards on one tile
+        // 3. too many cards on one tile
         new_frame;
         for (n = 0; n < CAPACITY + 13; n = n + 1) send_card(2000 + n, 10, 20, 10, 20);    // all in tile 0
         end_frame;
@@ -202,7 +209,8 @@ module binning_tb;
         check("wrong counts or numbers on the shelves", wrong, 0);
         check("overflow (should be up)", overflow, 1);
 
-        // test 4 two tiles filled past capacity taking turns
+        // 4. (2026-11-12, the stored FULL bit) two tiles filled past capacity TAKING TURNS: each count then comes back
+        // from the count memory (not forwarded from the write just before), full bit and all
         new_frame;
         for (n = 0; n < CAPACITY + 13; n = n + 1) begin
             send_card(3000 + 2 * n, 70, 120, 10, 20);          // tile 1
@@ -224,7 +232,6 @@ module binning_tb;
         $finish;
     end
 
-    // watchdog
     initial begin
         #100_000_000;
         $display("  FAIL  stuck: binning state %0d, walking %0d, time %0d ns", binner.state, binner.walking, $time);

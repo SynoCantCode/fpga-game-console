@@ -1,13 +1,17 @@
 // picture_tb.v
-// a whole scene through the real gpu, saved as an image
-// triangles -> setup -> binning -> back half -> frame buffer, all through the arbiter into the fake ddr3
-// with a display competing for memory
+// The picture test: a whole scene through the real GPU hardware, start to finish, saved as an image.
+//   triangles (build/picture/scene.hex, from test/picture/make_scene.py: screen corners, distances, colours)
+//     -> setup -> cards in DDR3 + numbers and boxes -> binning -> shelves in DDR3
+//     -> the back half (controller, card prep, raster, tile memory, write-out) -> the frame buffer in DDR3
+//     -> saved to build/picture/frame.hex (test/picture/frame_to_png.py turns it into gpu_picture.png)
+// Everything goes through the real arbiter into the fake DDR3, with a display competing.
+// Run it with test/picture/run_picture_test.sh (it makes the scene, runs this, and makes the pictures).
 `timescale 1ns / 1ps
 
 module picture_tb;
 
     localparam FRAME_BURSTS = 115_200;
-    localparam SHELF_BURSTS = 64;                         // small shelves to keep the fake memory small
+    localparam SHELF_BURSTS = 64;                         // 511 numbers per tile (small, to keep the fake memory small)
     localparam SHELVES_START = FRAME_BURSTS;
     localparam CARDS_START = SHELVES_START + 460 * SHELF_BURSTS;
     localparam MAX_TRIANGLES = 4000;
@@ -17,11 +21,11 @@ module picture_tb;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // the scene
+    // ---- the scene ----
     reg [255:0] scene [0:MAX_TRIANGLES];
     initial $readmemh("build/picture/scene.hex", scene);
 
-    // setup
+    // ---- setup ----
     reg front_begin = 0, setup_end = 0, bin_end = 0;
     wire setup_flushed, setup_busy, setup_overflow;
     wire [16:0] cards_made;
@@ -51,7 +55,7 @@ module picture_tb;
         .mem_req(req[3]), .mem_cmd(setup_cmd), .mem_addr(setup_addr), .mem_wr_data(setup_data),
         .mem_wr_mask(setup_mask), .mem_grant(grant[3]));
 
-    // binning
+    // ---- binning ----
     wire bin_finished, bin_busy, bin_overflow;
     binning #(.SHELF_BURSTS(SHELF_BURSTS)) shelves (
         .clk(clk), .reset(reset),
@@ -62,18 +66,19 @@ module picture_tb;
         .mem_req(req[4]), .mem_cmd(bin_cmd), .mem_addr(bin_addr), .mem_wr_data(bin_data), .mem_wr_mask(bin_mask),
         .mem_grant(grant[4]));
 
-    // the back half
+    // ---- the back half ----
     reg draw_start = 0;
     wire frame_done, gpu_busy;
     gpu_back_half #(.SHELF_BURSTS(SHELF_BURSTS)) back_half (
         .fog_colour(24'd0), .fog_table_write(1'b0), .fog_table_row(8'd0), .fog_table_word(16'd0),
+        .texture_slot_write(1'b0), .texture_slot_number(8'd0), .texture_slot_description(42'd0), .texture_error(), .speed_a(1'b1), .speed_b(1'b1),
         .clk(clk), .reset(reset),
         .frame_start(draw_start), .shelves_start(SHELVES_START[24:0]), .cards_start(CARDS_START[24:0]),
         .frame_buffer_start(25'd0), .clear_colour(32'hFFAC_C6D6), .frame_done(frame_done), .busy(gpu_busy),
         .mem_req(req[2]), .mem_cmd(gpu_cmd), .mem_addr(gpu_addr), .mem_wr_data(gpu_data), .mem_wr_mask(gpu_mask),
         .mem_grant(grant[2]), .mem_rd_valid(rd_valid[2]), .mem_rd_data(rd_data));
 
-    // arbiter (display 1, back half 2, setup 3, binning 4), fake memory and a display
+    // ---- the arbiter (display 1, back half 2, setup 3, binning 4), the fake memory, a display ----
     wire calibrated, cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, mem_rd_valid;
     wire [2:0] cmd;  wire [28:0] addr;  wire [255:0] wr_data, mem_rd_data;  wire [31:0] wr_data_mask;
 
@@ -118,7 +123,7 @@ module picture_tb;
         tick; reset = 0;
         wait (calibrated); tick;
 
-        // front half, every triangle into setup, binning follows along
+        // the front half: every triangle into setup (binning follows along)
         front_begin = 1; tick; front_begin = 0;
         front_start = $time;
         n = 0;
@@ -136,7 +141,7 @@ module picture_tb;
         while (!bin_finished) tick;
         front_clocks = ($time - front_start) / 10;
 
-        // back half, draw the frame
+        // the back half: draw the frame
         draw_start = 1; tick; draw_start = 0;
         back_start = $time;
         while (!frame_done) tick;
@@ -156,7 +161,6 @@ module picture_tb;
         $finish;
     end
 
-    // give up if it gets stuck
     initial begin
         #2_000_000_000;
         $display("  FAIL  stuck at time %0d ns", $time);

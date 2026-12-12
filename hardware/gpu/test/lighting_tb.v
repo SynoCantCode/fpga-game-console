@@ -1,12 +1,15 @@
 // lighting_tb.v
-// test for the light unit, checked corner by corner against the reference model
-// the line stalls at random and nothing may move then
-// settings only change while the unit is empty
+// Test for lighting.v (the light unit) against test/lighting/light_model.py, corner for corner, bit for bit.
+// The numbers come from test/lighting/make_light_vectors.py (random corners and settings, the extremes included):
+// build/light/light_settings.hex, light_corners.hex, light_expected.hex.
+// The line STALLS at random (advance = 0 now and then, as when setup can't take a triangle): nothing may move then.
+// The settings change only when no corner is in the unit (as projection makes sure); the normal scale changes with
+// every corner (it rides along).
 `timescale 1ns / 1ps
 
 module lighting_tb;
 
-    localparam MAX_GROUPS = 256, MAX_CORNERS = 65536, LATENCY = 23;   // LATENCY = how many stations the light unit has
+    localparam MAX_GROUPS = 256, MAX_CORNERS = 65536, LATENCY = 29;   //(2026-11-18: 29 with shine; 26 since 2026-11-17: the unit shares its hardware over the moves; 24 with the lamps; 12 before)
 
     reg clk = 0;
     always #5 clk = ~clk;
@@ -17,20 +20,27 @@ module lighting_tb;
     integer n_corners;
 
     reg advance = 0;
+    //(2026-11-17) HOW THE UNIT IS FED NOW (as projection does it): the PHASE steps 0, 1, 2, 0, ... on every move and a
+    //corner goes in on a phase-0 move only; its normal stays 3 moves; the turn comes in one ROW a move (row = phase);
+    //the normal scale is given on the corner's moves 3 - 5 (two moves after the corner: scale_q0, scale_q1)
+    reg [1:0] phase = 0;
+    reg [31:0] scale_now = 0, scale_q0 = 0, scale_q1 = 0;
     reg [29:0] normal_in = 0;  reg [31:0] colour_in = 0;  reg lit_in = 0;  reg [31:0] scale_in = 0;
     reg [287:0] turn = 0;  reg [23:0] ambient = 0;  reg [191:0] sun_dirs = 0;  reg [95:0] sun_cols = 0;
+    wire [80:0] turn_row = {turn[(phase * 3 + 2) * 32 +: 27], turn[(phase * 3 + 1) * 32 +: 27], turn[(phase * 3) * 32 +: 27]};
     wire [31:0] colour_out;
 
     lighting unit (
-        .clk(clk), .advance_a(advance), .advance_b(advance),
-        .normal_in(normal_in), .colour_in(colour_in), .lit_in(lit_in), .normal_scale_in(scale_in),
-        .turn(turn), .ambient(ambient), .sun_directions(sun_dirs), .sun_colours(sun_cols),
-        .corner_x(32'sd0), .corner_y(32'sd0), .corner_z(32'sd0), .lamp_positions(192'd0), .lamp_colours(48'd0),
-        .lamp_ranges(8'd0), .lamp_table_write(2'b00), .lamp_table_row(8'd0), .lamp_table_word(16'd0),   // lamps off, this test is just the suns
+        .clk(clk), .advance_a(advance), .advance_b(advance), .phase_in(phase),
+        .normal_in(normal_in), .colour_in(colour_in), .lit_in(lit_in), .shine_in(2'd0), .normal_scale_in(scale_in),
+        .turn_row(turn_row), .ambient(ambient), .sun_directions(sun_dirs), .sun_colours(sun_cols),
+        .position_part(32'sd0), .lamp_positions(192'd0), .lamp_colours(48'd0),
+        .lamp_ranges(8'd0), .lamp_table_write(2'b00), .lamp_table_row(8'd0), .lamp_table_word(16'd0),   //(the lamps off: this test is the suns)
+        .shine_table_write(2'b00), .shine_table_row(11'd0), .shine_table_word(16'd0),     //(no shine here: kind 0)
         .colour_out(colour_out)
     );
 
-    // which stations hold a real corner, moves on advance like the unit
+    // which stations hold a real corner (the testbench's own record, moving on advance like the unit)
     reg [LATENCY:1] valid = 0;
     integer fed = 0, checked = 0, wrong = 0, stalls = 0, moved_while_stalled = 0;
     integer group, k, seed;
@@ -50,36 +60,38 @@ module lighting_tb;
         seed = 1;
         group = -1;
         while (checked < n_corners) begin
-            // next corner, a new settings group only once the unit is empty
+            // the next corner (if any): a new settings group only once the unit is empty
             if (fed < n_corners && corner_list[fed][7:0] != group && valid != 0) begin
-                // let the unit empty out first
-                normal_in = 0; colour_in = 0; lit_in = 0; scale_in = 0;
+                // let the unit empty out first (bubbles)
                 advance = 1;
             end else begin
                 if (fed < n_corners && corner_list[fed][7:0] != group) begin
                     group = corner_list[fed][7:0];
                     {sun_cols, sun_dirs, ambient, turn} = settings[group];
                 end
-                advance = ($random(seed) & 7) != 0;               // stall about 1 tick in 8
+                advance = ($random(seed) & 7) != 0;               // a stall about 1 tick in 8
             end
             if (!advance) begin
-                // stall, the output must not change
+                // a stall: the output must not change
                 stalls = stalls + 1;
                 held_colour = colour_out;
                 tick;
                 if (colour_out !== held_colour) moved_while_stalled = moved_while_stalled + 1;
             end else begin
-                // feed a corner if its in the current group, else an empty one
-                if (fed < n_corners && corner_list[fed][7:0] == group) begin
-                    {normal_in, colour_in, lit_in, scale_in} = corner_list[fed][102:8];
+                // feed a corner if it belongs to the current group (on a phase-0 move only), else a bubble
+                colour_in = 0; lit_in = 0;                         // (read on the corner's move 1 only)
+                if (phase == 0 && fed < n_corners && corner_list[fed][7:0] == group) begin
+                    {normal_in, colour_in, lit_in, scale_now} = corner_list[fed][102:8];
                     valid = {valid[LATENCY-1:1], 1'b1};
                     fed = fed + 1;
                 end else begin
-                    normal_in = 0; colour_in = 0; lit_in = 0; scale_in = 0;
+                    if (phase == 0) begin normal_in = 0; scale_now = 0; end    // (a corner's normal stays 3 moves)
                     valid = {valid[LATENCY-1:1], 1'b0};
                 end
+                scale_in = scale_q1; scale_q1 = scale_q0; scale_q0 = scale_now;
                 tick;
-                // what left the last station on this tick
+                phase = (phase == 2) ? 0 : phase + 1;
+                // what left the unit on this tick (the corner's move 29)
                 if (valid[LATENCY]) begin
                     if (colour_out !== expected[checked]) begin
                         wrong = wrong + 1;

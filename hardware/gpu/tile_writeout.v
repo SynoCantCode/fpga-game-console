@@ -1,27 +1,45 @@
 // tile_writeout.v
-// takes a finished 64x32 tile out of tile_memory and writes it to the frame buffer in ddr3
-// averages each pixels 2 aa samples into one colour on the way
-// a reader fills strip buffers (8x2 pixels) while a sender writes them out
+// The GPU's last step: takes a finished 64 x 32 tile out of tile_memory (its writing-out side) and writes it into
+// the frame buffer in DDR3, through the GPU's door to memory (port 2). The tile is wiped as it's read (tile_memory
+// does that on every "take"), so the side is clean for its next tile.
+//
+// tile_memory hands out QUADS (2 x 2 pixels, each with 2 anti-aliasing samples); DDR3 takes BURSTS (8 pixels side
+// by side in one row, 32 bytes).
+// RESOLVE (2x anti-aliasing; was 4x): each pixel's 2 sample colours become one: per channel (A, R, G, B) the 2 values are
+// added, + 1, divided by 2 (a shift): the rounded average. An edge pixel half covered by a triangle comes out half
+// its colour, half what's behind. (Adders only; done as the quad arrives, before it goes into a strip buffer.)
+// So the write-out regroups: 4 quads side by side (a STRIP, 8 x 2 pixels) = 2 bursts: row y and row y + 1.
+// A tile is 16 quad rows x 8 strips across = 128 strips = 256 bursts.
+//
+// Two workers at the same time (an assembly line), with two strip buffers that take turns:
+//   READER: asks tile_memory for the 4 quads of the next strip (one per clock) into a free buffer
+//   SENDER: writes a full buffer to DDR3 (top row's burst, then the bottom row's), then frees it
+// So while one strip is being written, the next is already being read: about 4 clocks per strip.
+//
+// Rows below the screen (the bottom row of tiles is only 16 pixels tall: 720 = 22 x 32 + 16) are wiped but not
+// written. "send_to_memory = 0" only wipes (used at start-up, when the tile memory holds leftovers).
+// The frame buffer: 1280 x 720 pixels, 0xAARRGGBB, row after row from the top-left; a burst = 8 pixels, the
+// leftmost in the lowest 32 bits (the layout the frame reader reads). Pixel (X, Y) is in burst Y x 160 + X / 8.
 
 module tile_writeout (
     input wire clk,
     input wire reset,
 
-    // orders
-    input wire start,                     // 1 for one clock, begin on the tile
-    input wire send_to_memory,            // 1 = write it to the frame buffer, 0 = only wipe it
-    input wire [4:0] tile_x,              // which tile across
-    input wire [4:0] tile_y,              // which tile down
-    input wire [24:0] frame_start_burst,  // where the frame buffer begins in ddr3, in bursts
-    output wire busy,                     // 1 = working on a tile
-    output reg done,                      // 1 for one clock, tile written and wiped
+    //===== Orders =====
+    input wire start,                     //1 for one clock: begin on the tile in tile_memory's writing-out side
+    input wire send_to_memory,            //  (with start) 1 = write it to the frame buffer, 0 = only wipe it
+    input wire [4:0] tile_x,              //  (with start) which tile on the screen: 0 .. 19 across
+    input wire [4:0] tile_y,              //                                         0 .. 22 down
+    input wire [24:0] frame_start_burst,  //  (with start) where this frame buffer begins in DDR3, in bursts
+    output wire busy,                     //1 = working on a tile
+    output reg done,                      //1 for one clock: the tile is written and wiped
 
-    // to tile_memory
+    //===== To tile_memory's writing-out side =====
     output wire [9:0] out_quad,
     output wire out_take,
-    input wire [255:0] out_colour,      // a quads 8 sample colours
+    input wire [255:0] out_colour,      //a quad's 8 sample colours (pixel p's 2 samples at p x 64)
 
-    // to the memory port
+    //===== To the GPU's door to memory =====
     output reg req,
     output wire [2:0] cmd,
     output wire [28:0] addr,
@@ -33,19 +51,21 @@ module tile_writeout (
 localparam CMD_WRITE = 3'b000;
 localparam SCREEN_HEIGHT = 720;
 
-// the job, latched at start
+//===== The job (caught at start) =====
 reg running;
 reg [4:0] tx;
 reg [4:0] ty;
 reg [24:0] base;
 reg sending;
 
-// burst number of row y = y*160 + tile*8 + strip
+//Burst number of row y, at this tile and strip: y x 160 + tile_x x 8 + strip (160 = 128 + 32: two shifts and adds)
 function [24:0] burst_of(input [9:0] y, input [4:0] tile, input [2:0] strip);
     burst_of = ({15'd0, y} << 7) + ({15'd0, y} << 5) + {17'd0, tile, strip};
 endfunction
 
-// resolve, each pixels 2 samples become one colour, rounded average per channel
+//==================================================================================================================
+//  RESOLVE: each pixel's 2 samples -> one colour (the rounded average, channel by channel: (a + b + 1) / 2)
+//==================================================================================================================
 function [31:0] average2(input [63:0] samples);
     integer c;
     reg [8:0] sum;
@@ -57,108 +77,99 @@ function [31:0] average2(input [63:0] samples);
     end
 endfunction
 wire [127:0] resolved = {average2(out_colour[255:192]), average2(out_colour[191:128]),
-                         average2(out_colour[127:64]), average2(out_colour[63:0])};       // pixels 3 2 1 0
+                         average2(out_colour[127:64]), average2(out_colour[63:0])};       //pixels 3, 2, 1, 0
 
-// the two strip buffers, top row and bottom row of 8 pixels each
-// plain registers written at fixed bit positions, not arrays, so synthesis doesnt turn them into ram
-reg [255:0] buf_top0, buf_top1, buf_bottom0, buf_bottom1;
-reg [1:0] buf_full;              // 1 = buffer holds a whole strip waiting to be sent
-// where each buffers strip is in the tile
-reg [4:0] buf_row0, buf_row1;
-reg [2:0] buf_strip0, buf_strip1;
+//==================================================================================================================
+//  BAND STORES (PROBE WS, 2026-12-11): no strip buffers
+//  each quad goes straight into two LUT memories: its top 2 pixels into the top store and its bottom 2 into the
+//  bottom store, at place {band parity, strip}, in the 64-bit column of its slot (quad 0-3 of the strip)
+//  16 places = 2 bands: the reader fills one band while the sender sends the other
+//  a band goes out as its 8 tops then its 8 bottoms (runs of neighbouring addresses)
+//==================================================================================================================
+reg [1:0] band_full;             //1 = this band's places hold a whole band waiting to be sent
+reg [4:0] band_row0, band_row1;  //each band's quad row
 
-// the reader, asks tile_memory for one quad per clock
-reg reading;                     // strips left to read
-reg [4:0] quad_row;              // which pair of pixel rows
-reg [2:0] strip;                 // which strip across
-reg [1:0] q;                     // which quad of the strip
-reg fill;                        // which buffer gets filled next
+//===== The READER =====
+reg reading;
+reg [4:0] quad_row;
+reg [2:0] strip;
+reg [1:0] q;
+reg fill;                        //which band the reader fills
 
-// only start a strip when its buffer is free
-wire can_ask = reading && ((q != 0) || !buf_full[fill]);
+//a band may start only when its places are free
+wire can_ask = reading && ((q != 0) || (strip != 0) || !band_full[fill]);
 wire last_strip = (quad_row == 5'd15) && (strip == 3'd7);
 
-// tile_memory address is {quad y, quad x}
 assign out_quad = {quad_row, strip, q};
 assign out_take = can_ask;
 
-// the answer comes one clock later so remember where it goes
 reg answer_coming;
-reg [1:0] answer_slot;           // which quad of its strip
-reg answer_buf;                  // which buffer
+reg [1:0] answer_slot;
+reg answer_band;
 reg [4:0] answer_row;
 reg [2:0] answer_strip;
 
-// the sender, writes full buffers to ddr3
-// top bursts go out right away, bottom bursts are parked and sent 8 in a row
-// so writes stay on neighbouring addresses
-localparam SEND_IDLE    = 2'd0;
-localparam SEND_TOP     = 2'd1;  // sending a strips top row burst
-localparam SEND_BOTTOMS = 2'd2;  // sending the 8 parked bottom row bursts
-reg [1:0] sender;
-reg [2:0] bottom_k;              // which parked bottom is being sent
-reg [9:0] band_bottom_y;         // the bands bottom pixel row
-// parked bottom bursts, plain registers again
-reg [255:0] park0, park1, park2, park3, park4, park5, park6, park7;
-reg [255:0] park_out;            // the parked burst being sent
-always @(*) begin
-    case (bottom_k)
-        3'd0: park_out = park0;  3'd1: park_out = park1;  3'd2: park_out = park2;  3'd3: park_out = park3;
-        3'd4: park_out = park4;  3'd5: park_out = park5;  3'd6: park_out = park6;  default: park_out = park7;
-    endcase
+//===== The stores: 4 columns x 64 bits, top and bottom =====
+reg [3:0] send_place;
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] tops0 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] bottoms0 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] tops1 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] bottoms1 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] tops2 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] bottoms2 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] tops3 [0:15];
+(* syn_ramstyle = "distributed_ram" *) reg [63:0] bottoms3 [0:15];
+always @(posedge clk) begin
+    if (answer_coming && answer_slot == 2'd0) begin
+        tops0[{answer_band, answer_strip}] <= resolved[63:0];
+        bottoms0[{answer_band, answer_strip}] <= resolved[127:64];
+    end
 end
-reg send;                        // which buffer gets sent next
-reg [24:0] write_burst;          // worked out a clock early
+always @(posedge clk) begin
+    if (answer_coming && answer_slot == 2'd1) begin
+        tops1[{answer_band, answer_strip}] <= resolved[63:0];
+        bottoms1[{answer_band, answer_strip}] <= resolved[127:64];
+    end
+end
+always @(posedge clk) begin
+    if (answer_coming && answer_slot == 2'd2) begin
+        tops2[{answer_band, answer_strip}] <= resolved[63:0];
+        bottoms2[{answer_band, answer_strip}] <= resolved[127:64];
+    end
+end
+always @(posedge clk) begin
+    if (answer_coming && answer_slot == 2'd3) begin
+        tops3[{answer_band, answer_strip}] <= resolved[63:0];
+        bottoms3[{answer_band, answer_strip}] <= resolved[127:64];
+    end
+end
+wire [255:0] top_out = {tops3[send_place], tops2[send_place], tops1[send_place], tops0[send_place]};
+wire [255:0] bottom_out = {bottoms3[send_place], bottoms2[send_place], bottoms1[send_place], bottoms0[send_place]};
 
-wire [4:0] buf_row_send   = send ? buf_row1 : buf_row0;          // row and strip of the buffer being sent
-wire [2:0] buf_strip_send = send ? buf_strip1 : buf_strip0;
-wire [9:0] send_top_y    = {ty, buf_row_send[3:0], 1'b0};     // tile_y*32 + quad_row*2
-wire [9:0] send_bottom_y = {ty, buf_row_send[3:0], 1'b1};     // the row under it
+//===== The SENDER =====
+localparam SEND_IDLE    = 2'd0;
+localparam SEND_TOPS    = 2'd1;
+localparam SEND_BOTTOMS = 2'd2;
+reg [1:0] sender;
+reg send;                        //which band the sender sends
+reg [2:0] k;                     //which strip of the band
+reg [24:0] write_burst;
+wire [4:0] send_row = send ? band_row1 : band_row0;
+wire [9:0] top_y    = {ty, send_row[3:0], 1'b0};
+wire [9:0] bottom_y = {ty, send_row[3:0], 1'b1};
+always @(*) send_place = {send, k};
 
 assign cmd = CMD_WRITE;
 assign addr = {1'b0, write_burst, 3'b000};
-assign wr_data = (sender == SEND_TOP) ? (send ? buf_top1 : buf_top0) : park_out;
-assign wr_mask = 32'd0;                                    // write all 32 bytes
+assign wr_mask = 32'd0;
 assign busy = running;
+assign wr_data = (sender == SEND_BOTTOMS) ? bottom_out : top_out;
 
-// pixels into the strip buffers, no reset since they are only read when buf_full is set
-// one block per slot so each writes a fixed 64 bits
-genvar bs;
-generate
-    for (bs = 0; bs < 4; bs = bs + 1) begin : strip_slot
-        always @(posedge clk) begin
-            if (answer_coming && answer_slot == bs && !answer_buf) begin
-                buf_top0[bs * 64 +: 64]    <= resolved[63:0];
-                buf_bottom0[bs * 64 +: 64] <= resolved[127:64];
-            end
-            if (answer_coming && answer_slot == bs && answer_buf) begin
-                buf_top1[bs * 64 +: 64]    <= resolved[63:0];
-                buf_bottom1[bs * 64 +: 64] <= resolved[127:64];
-            end
-        end
-    end
-endgenerate
-
-// park the bottom burst when the sender picks the strip up
-wire parking = (sender == SEND_IDLE) && buf_full[send];
-wire [255:0] bottom_send = send ? buf_bottom1 : buf_bottom0;
-always @(posedge clk) begin
-    if (parking && buf_strip_send == 3'd0) park0 <= bottom_send;
-    if (parking && buf_strip_send == 3'd1) park1 <= bottom_send;
-    if (parking && buf_strip_send == 3'd2) park2 <= bottom_send;
-    if (parking && buf_strip_send == 3'd3) park3 <= bottom_send;
-    if (parking && buf_strip_send == 3'd4) park4 <= bottom_send;
-    if (parking && buf_strip_send == 3'd5) park5 <= bottom_send;
-    if (parking && buf_strip_send == 3'd6) park6 <= bottom_send;
-    if (parking && buf_strip_send == 3'd7) park7 <= bottom_send;
-end
-
-// the main block
 always @(posedge clk) begin
     if (reset) begin
         running <= 1'b0;
         reading <= 1'b0;
-        buf_full <= 2'b00;
+        band_full <= 2'b00;
         answer_coming <= 1'b0;
         sender <= SEND_IDLE;
         req <= 1'b0;
@@ -166,7 +177,7 @@ always @(posedge clk) begin
     end else begin
         done <= 1'b0;
 
-        // new tile
+        //----- A new tile -----
         if (start && !running) begin
             tx <= tile_x;
             ty <= tile_y;
@@ -179,75 +190,76 @@ always @(posedge clk) begin
             send <= 1'b0;
         end
 
-        // reader asks for a quad and steps to the next
+        //----- READER -----
         answer_coming <= can_ask;
         answer_slot <= q;
-        answer_buf <= fill;
+        answer_band <= fill;
         answer_row <= quad_row;
         answer_strip <= strip;
         if (can_ask) begin
-            q <= q + 1'b1;                                    // wraps by itself
-            if (q == 2'd3) begin                              // last quad of the strip
-                fill <= !fill;
+            q <= q + 1'b1;
+            if (q == 2'd3) begin
                 if (last_strip) reading <= 1'b0;
                 else begin
-                    strip <= strip + 1'b1;                    // wraps by itself
-                    if (strip == 3'd7) quad_row <= quad_row + 1'b1;
+                    strip <= strip + 1'b1;
+                    if (strip == 3'd7) begin
+                        quad_row <= quad_row + 1'b1;
+                        fill <= !fill;
+                    end
                 end
             end
         end
 
-        // an answer arrived
-        if (answer_coming) begin
-            if (answer_slot == 2'd3) begin                    // strip is whole
-                buf_full[answer_buf] <= 1'b1;
-                if (answer_buf) begin buf_row1 <= answer_row;  buf_strip1 <= answer_strip; end
-                else            begin buf_row0 <= answer_row;  buf_strip0 <= answer_strip; end
-            end
+        //----- the band's last quad arrives: the band is whole -----
+        if (answer_coming && answer_slot == 2'd3 && answer_strip == 3'd7) begin
+            band_full[answer_band] <= 1'b1;
+            if (answer_band) band_row1 <= answer_row;
+            else             band_row0 <= answer_row;
         end
 
-        // sender
+        //----- SENDER -----
         case (sender)
             SEND_IDLE: begin
-                if (buf_full[send]) begin
-                    req <= sending && (send_top_y < SCREEN_HEIGHT);
-                    write_burst <= base + burst_of(send_top_y, tx, buf_strip_send);
-                    sender <= SEND_TOP;
+                if (band_full[send]) begin
+                    k <= 3'd0;
+                    req <= sending && (top_y < SCREEN_HEIGHT);
+                    write_burst <= base + burst_of(top_y, tx, 3'd0);
+                    sender <= SEND_TOPS;
                 end
             end
-            SEND_TOP: begin
-                if (!req || grant) begin                      // granted or nothing to send
-                    buf_full[send] <= 1'b0;
-                    send <= !send;
-                    band_bottom_y <= send_bottom_y;
-                    if (buf_strip_send == 3'd7) begin         // last strip of the band, now the 8 bottoms
-                        bottom_k <= 3'd0;
-                        req <= sending && (send_bottom_y < SCREEN_HEIGHT);
-                        write_burst <= base + burst_of(send_bottom_y, tx, 3'd0);
+            SEND_TOPS: begin
+                if (!req || grant) begin
+                    if (k == 3'd7) begin
+                        k <= 3'd0;
+                        req <= sending && (bottom_y < SCREEN_HEIGHT);
+                        write_burst <= base + burst_of(bottom_y, tx, 3'd0);
                         sender <= SEND_BOTTOMS;
                     end else begin
-                        req <= 1'b0;
-                        sender <= SEND_IDLE;
+                        k <= k + 1'b1;
+                        req <= sending && (top_y < SCREEN_HEIGHT);
+                        write_burst <= base + burst_of(top_y, tx, k + 3'd1);
                     end
                 end
             end
             SEND_BOTTOMS: begin
                 if (!req || grant) begin
-                    if (bottom_k == 3'd7) begin
+                    if (k == 3'd7) begin
                         req <= 1'b0;
+                        band_full[send] <= 1'b0;
+                        send <= !send;
                         sender <= SEND_IDLE;
                     end else begin
-                        bottom_k <= bottom_k + 1'b1;
-                        req <= sending && (band_bottom_y < SCREEN_HEIGHT);
-                        write_burst <= base + burst_of(band_bottom_y, tx, bottom_k + 3'd1);
+                        k <= k + 1'b1;
+                        req <= sending && (bottom_y < SCREEN_HEIGHT);
+                        write_burst <= base + burst_of(bottom_y, tx, k + 3'd1);
                     end
                 end
             end
             default: sender <= SEND_IDLE;
         endcase
 
-        // tile done, everything read and sent
-        if (running && !reading && !answer_coming && buf_full == 2'b00 && sender == SEND_IDLE && !(start && !running)) begin
+        //----- The tile is done -----
+        if (running && !reading && !answer_coming && band_full == 2'b00 && sender == SEND_IDLE && !(start && !running)) begin
             running <= 1'b0;
             done <= 1'b1;
         end

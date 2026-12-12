@@ -1,7 +1,19 @@
 // gpu_clock_crossing_tb.v
-// tests gpu_clock_crossing.v with the gpu and memory side on unrelated clocks
-// fake parts on both sides, checks every read answer comes back right and in order
-// and that frames get drawn and shown without drawing into the buffer on the tv
+// Test for gpu_clock_crossing.v: the GPU on gpu_clk (88.9 MHz), the memory side on clk_100, unrelated (the GPU's clock
+// starts at an odd moment, so the two edges slide past each other all the time). Pretend parts on each side:
+//   GPU side:    a fake memory door (random reads and writes, held until granted) and a fake command processor
+//                (waits for the TV's tick and a buffer, draws for a random time, finishes)
+//   memory side: a fake arbiter + DDR3 (takes requests at random, answers reads in order after 5 - 40 ticks, sometimes
+//                many back to back), the REAL frame buffer keeper (frame_buffers.v) and a fake TV ("switched" every
+//                ~1,500 ticks: a short frame, so many frames happen)
+// Checks:
+//   1. every read answer is the right data (the model memory at the moment of the read, after the writes before it),
+//      in order, none lost, none extra
+//   2. the answer FIFO is never full, and the count of reads in flight stops at the limit (the fake memory
+//      sometimes sits on its answers for 3,000 ticks, then lets them all go back to back)
+//   3. the GPU never draws into the buffer the TV is showing, and every buffer it gets is one of the 3
+//   4. frames get drawn and shown (the keeper's "showing" changes), and the GPU sees every TV tick
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module gpu_clock_crossing_tb;
@@ -13,12 +25,13 @@ module gpu_clock_crossing_tb;
 `ifndef GPU_START
 `define GPU_START 3.7
 `endif
-    // gpu clock, starts at an odd moment so the edges slide past each other
+    //the GPU's clock: half a tick of GPU_HALF ns (6.25 = 80 MHz, the real one), starting at an odd moment; other
+    //speeds and starts with +define+GPU_HALF=.. +define+GPU_START=.. (run_tests.sh runs several)
     initial begin #(`GPU_START); forever #(`GPU_HALF) gpu_clk = ~gpu_clk; end
     always #5 mem_clk = ~mem_clk;                                    // 100 MHz
     reg gpu_reset = 1, mem_reset = 1;
 
-    // the crossing
+    // ---- the crossing ----
     reg g_req = 0;
     reg [2:0] g_cmd = 0;
     reg [28:0] g_addr = 0;
@@ -70,9 +83,9 @@ module gpu_clock_crossing_tb;
         for (k = 0; k < 8; k = k + 1) random256[k * 32 +: 32] = $urandom;
     endfunction
 
-    // gpu side, a fake memory port doing random reads and writes
-    reg [255:0] model [0:63];              // what memory holds, in the order the gpu asked
-    reg [255:0] expected [0:65535];        // each reads answer in order
+    // ================= GPU side: the fake door =================
+    reg [255:0] model [0:63];              // what memory holds, in the order the GPU asked
+    reg [255:0] expected [0:65535];        // each read's answer, in order
     integer reads_asked = 0, writes_asked = 0, answers = 0, wrong = 0, door_on = 1;
     integer i;
     initial for (i = 0; i < 64; i = i + 1) model[i] = 0;
@@ -89,7 +102,7 @@ module gpu_clock_crossing_tb;
                 end
                 g_req <= 1'b0;
             end
-            // new request only when none is waiting
+            // a new request (only when none is waiting): reads in long runs sometimes, to push the read limit
             if (!(g_req && !g_grant) && door_on && ($urandom % 4 != 0)) begin
                 g_req <= 1'b1;
                 g_cmd <= ($urandom % 3 == 0) ? 3'b000 : 3'b001;
@@ -106,7 +119,7 @@ module gpu_clock_crossing_tb;
         end
     end
 
-    // gpu side, a fake command processor that draws for a random time
+    // ================= GPU side: the fake command processor =================
     integer gpu_tv_ticks = 0, frames_begun = 0, frames_ended = 0, draw_left = 0, waiting = 1, tv_seen = 0;
     reg [24:0] drawing_into;
     reg drawing = 0;
@@ -120,7 +133,7 @@ module gpu_clock_crossing_tb;
                 drawing_into <= g_buffer_start;
                 g_buffer_begin <= 1'b1;
                 tv_seen = 0;
-                draw_left = 200 + $urandom % 2500;           // sometimes longer than a tv frame
+                draw_left = 200 + $urandom % 2500;           // sometimes longer than a TV frame
                 frames_begun = frames_begun + 1;
             end else if (drawing) begin
                 if (draw_left == 0) begin
@@ -132,7 +145,7 @@ module gpu_clock_crossing_tb;
         end
     end
 
-    // memory side, a fake arbiter and DDR3
+    // ================= memory side: the fake arbiter + DDR3 =================
     reg [255:0] memory [0:63];
     reg [255:0] queue_data [0:1023];
     integer queue_time [0:1023];
@@ -146,7 +159,7 @@ module gpu_clock_crossing_tb;
         m_rd_valid <= 1'b0;
         m_tv_frame <= 1'b0;
         if (!mem_reset) begin
-            // take a request, sometimes every tick sometimes rarely
+            // take a request (the arbiter's grant = taken): sometimes every tick, sometimes rarely
             if (mem_tick % 3000 == 0) begin grant_mode = $urandom % 3; slow_answers = ($urandom % 3 == 0); end
             if (m_req && m_grant) begin
                 if (m_cmd == 3'b001) begin
@@ -156,17 +169,17 @@ module gpu_clock_crossing_tb;
                 end else memory[m_addr[5:0]] = m_wr_data;
             end
             m_grant <= (grant_mode == 0) ? 1'b1 : (grant_mode == 1) ? ($urandom % 2) : ($urandom % 8 == 0);
-            // answer reads in order once their time comes
+            // answer reads in order, once their time comes (several in a row when they pile up)
             if (q_out < q_in && queue_time[q_out % 1024] <= mem_tick) begin
                 m_rd_valid <= 1'b1;
                 m_rd_data <= queue_data[q_out % 1024];
                 q_out = q_out + 1;
             end
-`ifndef NETLIST         // looks inside the crossing, cant do that on a netlist
+`ifndef NETLIST         //(looks inside the crossing: Gowin's netlist has no such names; tools/part_netlist_check.py defines NETLIST)
             if (dut.answers.full) fifo_full = fifo_full + 1;
             if (dut.reads_out > most_out) most_out = dut.reads_out;
 `endif
-            // the tv
+            // the TV
             if (mem_tick == next_tv) begin
                 m_tv_frame <= 1'b1;
                 tv_ticks = tv_ticks + 1;
@@ -174,16 +187,18 @@ module gpu_clock_crossing_tb;
             end
             if (showing != last_showing) show_changes = show_changes + 1;
             last_showing = showing;
-            // the gpu must never draw into the buffer on the tv
+            // the GPU must never draw into the buffer on the TV
             if (drawing && drawing_into == show_start) bad_buffer = bad_buffer + 1;
         end
     end
 
-    // a finished frame must reach frame_buffers only after every request sent before it
+    // ---- (2026-11-12) a finished frame reaches the keeper only after every request sent before it ----
+    // counted here on their own: requests taken from the GPU before each "finished", and requests handed to the
+    // arbiter by the time the keeper hears it
     integer tb_taken = 0, tb_delivered = 0, ends_said = 0, ends_seen = 0, early_ends = 0, end_waits_total = 0;
     integer end_mark [0:4095];
     always @(posedge gpu_clk) begin
-        if (!gpu_reset && g_buffer_end) begin                 // its own count
+        if (!gpu_reset && g_buffer_end) begin                 // (its own count: frames_ended moves a tick earlier)
             end_mark[ends_said % 4096] = tb_taken + ((g_req && g_grant) ? 1 : 0);
             ends_said = ends_said + 1;
         end
@@ -202,7 +217,6 @@ module gpu_clock_crossing_tb;
 `endif
     end
 
-    // every buffer the gpu gets must be one of the 3
     integer bad_start = 0;
     always @(posedge gpu_clk)
         if (g_buffer_begin && !(drawing_into == 0 || drawing_into == 115200 || drawing_into == 230400)) bad_start = bad_start + 1;
@@ -213,14 +227,16 @@ module gpu_clock_crossing_tb;
         #95; gpu_reset = 0;
         #3000000;                                       // 3 ms
         door_on = 0;
-        #100000;                                        // let the last answers come back
+        #100000;                                        // let the last answers come back (the fake memory may sit on
+                                                        // them for 3,000 ticks = 30 us: 20 us cut some off at 120 MHz)
         $display("Memory: %0d reads, %0d writes asked", reads_asked, writes_asked);
         check("answers (one per read)", answers, reads_asked);
         check("wrong answers", wrong, 0);
         check("ticks the answer FIFO was full", fifo_full, 0);
-        // make sure there was enough traffic
+        //(how much traffic in the 3 ms: well above "it works" at every GPU clock tested, 50 - 120 MHz; at 50 MHz, with
+        //the fake memory's slow phases making finished frames wait for their requests, ~47,000 reads and ~100 frames)
         check("reads asked > 40,000", reads_asked > 40000, 1);
-        // the read limit must have been reached but not passed
+        //(never above 114 = the limit 112 + 2 counted a tick late; and at least 100, or the limit was never tested)
 `ifndef NETLIST
         check("most reads in flight 100 .. 114 (limit 112 + 2 a tick late)", (most_out >= 100) && (most_out <= 114), 1);
         $display("        (most reads in flight: %0d)", most_out);

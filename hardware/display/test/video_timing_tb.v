@@ -1,20 +1,21 @@
 // video_timing_tb.v
-// runs the timing for 2 whole frames and checks every number against 720p
+// Test for video_timing.v: runs the timing for two whole frames and checks every number against the 720p standard.
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module video_timing_tb;
 
-    // what 720p should be
+    // ---- What the 720p standard says ----
     localparam ROW_TICKS      = 1650;
     localparam FRAME_ROWS     = 750;
-    localparam FRAME_TICKS    = ROW_TICKS * FRAME_ROWS;   // ticks per frame
-    localparam VISIBLE_TICKS  = 1280 * 720;               // visible pixels per frame
+    localparam FRAME_TICKS    = ROW_TICKS * FRAME_ROWS;   // 1,237,500 ticks per frame
+    localparam VISIBLE_TICKS  = 1280 * 720;               // 921,600 visible pixels per frame
     localparam HSYNC_TICKS    = 40;                       // hsync is high for 40 pixels
-    localparam HSYNC_START_X  = 1390;                     // starting at x = 1390
+    localparam HSYNC_START_X  = 1390;                     // ... starting at x = 1390
     localparam VSYNC_ROWS     = 5;                        // vsync is high for 5 rows
-    localparam VSYNC_START_Y  = 725;                      // starting at row 725
+    localparam VSYNC_START_Y  = 725;                      // ... starting at row 725
 
-    // the block being tested
+    // ---- The block being tested ----
     reg clk = 0;
     reg reset = 1;
     wire [10:0] x;
@@ -27,10 +28,10 @@ module video_timing_tb;
         .visible(visible), .hsync(hsync), .vsync(vsync)
     );
 
-    // 74.25 MHz clock
+    // ---- The clock: 74.25 MHz = one tick every 13.468 ns (half of it high, half low) ----
     always #6.734 clk = ~clk;
 
-    // check helper
+    // ---- Reporting helper: prints one result line and remembers failures ----
     integer failures = 0;
 
     task check(input string what, input integer got, input integer expected);
@@ -42,8 +43,8 @@ module video_timing_tb;
         end
     endtask
 
-    // measure one frame by looking at every pixel and counting
-    // looks at the falling clock edge when everything has settled
+    // ---- Measuring one frame: look at every single pixel and count ----
+    // (We look in the middle of each tick, at the falling clock edge, when all signals have settled.)
     integer visible_ticks, hsync_ticks, hsync_pulses, vsync_ticks, vsync_pulses;
     integer hsync_wrong_start, vsync_wrong_start, hsync_wrong_length;
     integer highest_x, highest_y, pulse_length, i;
@@ -65,7 +66,7 @@ module video_timing_tb;
                 if (x > highest_x) highest_x = x;
                 if (y > highest_y) highest_y = y;
 
-                // a pulse starts when the signal goes 0 to 1, check it starts in the right place
+                // A pulse starts when the signal goes from 0 to 1: check it starts at the right place
                 if (hsync === 1'b1 && !was_hsync) begin
                     hsync_pulses = hsync_pulses + 1;
                     if (x != HSYNC_START_X) hsync_wrong_start = hsync_wrong_start + 1;
@@ -76,7 +77,7 @@ module video_timing_tb;
                     if (y != VSYNC_START_Y || x != 0) vsync_wrong_start = vsync_wrong_start + 1;
                 end
 
-                // every hsync pulse must be exactly 40 ticks long
+                // Every single hsync pulse must be exactly 40 ticks long
                 if (hsync === 1'b1) pulse_length = pulse_length + 1;
                 if (hsync !== 1'b1 && was_hsync && pulse_length != HSYNC_TICKS)
                     hsync_wrong_length = hsync_wrong_length + 1;
@@ -103,16 +104,16 @@ module video_timing_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     initial begin
         $display("video_timing test: 2 frames, %0d ticks each", FRAME_TICKS);
 
-        // hold reset for a few ticks then let it run from the top left corner
+        // Hold reset for a few ticks, then let it run from the top-left corner
         repeat (3) @(posedge clk);
         reset = 0;
 
         measure_one_frame; report_frame(1);
-        measure_one_frame; report_frame(2);   // second frame shows it wraps around right
+        measure_one_frame; report_frame(2);   // the second frame proves it wraps around correctly
 
         $display("");
         if (failures == 0) $display("PASSED: every check is right");

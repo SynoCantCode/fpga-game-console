@@ -1,6 +1,6 @@
-// texel_axis_tb.v
-// test for texel_axis against the python model, bit for bit
-// a new case goes in every clock and each answer is compared when it comes out
+// texel_axis_tb.v: texel_axis against the Python model (test/texture/tex_address.py), bit for bit.
+// texel_axis_check.py writes build/texel_axis/in.hex (a case a line) and out.hex (the model's answer). A new case
+// goes in EVERY clock; each answer is compared 2 clocks later.
 `timescale 1ns / 1ps
 module texel_axis_tb;
 
@@ -27,7 +27,7 @@ wire [24:0] got = {weight, second, first};
 always @(posedge clk) begin
     now <= (sent < COUNT) ? cases[sent] : 33'd0;
     sent <= sent + 1;
-    // answer of the case sent LATENCY + 1 clocks ago, now is one register in front of the unit
+    //the answer of the case sent LATENCY + 1 clocks ago ("now" itself is one register in front of the unit)
     if (sent > LATENCY && checked < COUNT) begin
         if (got !== answers[checked]) begin
             wrong = wrong + 1;

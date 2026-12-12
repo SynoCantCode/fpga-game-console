@@ -1,6 +1,7 @@
-// uart_rx.v
-// uart receive, same idea as tx
-// CLOCKS_PER_BIT = clock speed / baud rate
+//(Reused from the old FPGA computer, hw/io/uart_rx.v, on 2026-11-08, unchanged. CLOCKS_PER_BIT is set by whoever places it:
+// clock speed / baud rate.)
+//UART rx:
+//same concept as tx
 
 module uart_rx #(
     parameter CLOCKS_PER_BIT = 234
@@ -15,7 +16,7 @@ module uart_rx #(
 
 );
 
-// catch rx twice
+//catch twice
 reg rx_caught = 1'b1;
 reg rx_safe = 1'b1;
 always @(posedge clk) begin
@@ -23,7 +24,7 @@ always @(posedge clk) begin
     rx_safe <= rx_caught;
 end
 
-// 4 steps
+//4 steps
 
 localparam STATE_IDLE = 2'd0;
 localparam STATE_START = 2'd1;
@@ -44,7 +45,7 @@ always @(posedge clk) begin
         received_byte <= 8'h00;
         byte_waiting <= 1'b0;
     end else begin
-        // byte was read, no longer waiting
+        //read byte, no longer waiting
         if (take_byte)
             byte_waiting <= 1'b0;
 
@@ -63,7 +64,7 @@ always @(posedge clk) begin
                     state <= STATE_DATA;
                     bit_index <= 3'd0;
                 end else begin
-                    state <= STATE_IDLE; // blip
+                    state <= STATE_IDLE; //blip
                 end
             end else begin
                 tick_count <= tick_count + 16'd1;
@@ -73,7 +74,8 @@ always @(posedge clk) begin
         STATE_DATA: begin
              if (tick_count == (CLOCKS_PER_BIT - 1)) begin
                     tick_count <= 16'd0;
-                    // lowest bit comes first so each new bit goes in on the left and the rest shift right
+                    //lowest bit comes first: put each new bit on the left and shift the others right
+                    //after 8 bits, the first one has arrived at bit 0
                     bits_so_far <= {rx_safe, bits_so_far[7:1]};
                     if (bit_index == 3'd7)
                         state <= STATE_STOP;
@@ -88,7 +90,7 @@ always @(posedge clk) begin
                 if (tick_count == (CLOCKS_PER_BIT - 1)) begin
                     tick_count <= 16'd0;
                     state <= STATE_IDLE;
-                    // a good byte ends with a 1, if not throw it away
+                    //a good byte ends with a 1; if not, something went wrong: throw it away
                     if (rx_safe == 1'b1) begin
                         received_byte <= bits_so_far;
                         byte_waiting <= 1'b1;

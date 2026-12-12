@@ -1,13 +1,15 @@
-// screen_check_tb.v
-// runs the screen check with the real video timing and a known picture
-// starts a capture mid frame, reads all 720 row sums and compares, then again with a changed picture
+// screen_check_tb.v: the screen check with the real video timing and a known picture.
+// The picture: pixel (x, y) = red (x + 3y), green (x ^ y), blue (5x + y) (8 bits each, wrapping), so every row's sum
+// is different and is worked out here directly. The CPU side (an unrelated ~103 MHz clock) starts a capture partway
+// through a frame (so the capture must wait for the NEXT frame), waits for DONE, reads all 720 sums, and compares.
+// Then a second capture of a changed picture, to check START clears DONE and a new frame is summed.
 `timescale 1ns / 1ps
 
 module screen_check_tb;
 
     reg pixel_clk = 0, dev_clk = 0;
     always #6.74 pixel_clk = ~pixel_clk;        // 74.2 MHz
-    always #4.85 dev_clk = ~dev_clk;            // about 103 MHz, unrelated
+    always #4.85 dev_clk = ~dev_clk;            // ~103 MHz (unrelated)
     reg pixel_reset = 1, dev_reset = 1;
 
     wire [10:0] x;  wire [9:0] y;  wire visible, hsync, vsync;
@@ -38,7 +40,6 @@ module screen_check_tb;
         end
     endtask
 
-    // what one rows sum should be
     function [31:0] row_sum(input integer yy, input [7:0] tw);
         integer xx;  reg [31:0] s;  reg [7:0] r, g, b;
         begin
@@ -58,11 +59,11 @@ module screen_check_tb;
         integer wrong;
         begin
             wrong = 0;
-            write_reg(5'h00, 1);                                 // start
+            write_reg(5'h00, 1);                                 // START
             read_reg(5'h04, v);
             if (v[0]) begin $display("  FAIL  DONE still set right after START"); failures = failures + 1; end
             v = 0;
-            while (!v[0]) read_reg(5'h04, v);                    // wait for done
+            while (!v[0]) read_reg(5'h04, v);                    // wait for DONE
             for (row = 0; row < 720; row = row + 1) begin
                 write_reg(5'h08, row);
                 read_reg(5'h0C, v);
@@ -85,7 +86,7 @@ module screen_check_tb;
         dev_reset = 0;
         wait (y == 300);                                       // start partway through a frame
         capture_and_check(8'd0, "first capture");
-        twist = 8'd77;                                         // different picture from now on
+        twist = 8'd77;                                         // a different picture from now on
         wait (y == 500);
         capture_and_check(8'd77, "second capture");
         if (failures == 0) $display("PASSED: every check is right");

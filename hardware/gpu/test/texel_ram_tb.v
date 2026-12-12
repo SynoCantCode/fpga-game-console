@@ -1,7 +1,15 @@
-// texel_ram_tb.v
-// test for texel_ram, the texture caches memory, 16 bit texels with two ports
-// a plain array model says what every read should return
-// also runs on the synthesized netlist when NETLIST is defined
+// texel_ram_tb.v (2026-11-15)
+// Test for texel_ram.v (the texture cache's memory: 16-bit texels, TWO places that each read or write every tick).
+// A simple model (a plain array) says what every read should return. Checks:
+//   1. fill every address through place A, read all back through place B; then the other way round
+//   2. both places reading in one tick: different addresses, and the same address (two reads of one texel are fine)
+//   3. both places writing in one tick (different addresses): both texels stored
+//   4. one place writing while the other reads another address: both work in the same tick
+//   5. a place's texel stays until ITS next read: idle ticks, its own writes and the other place's work don't change it
+//   6. 40,000 random ticks (half of them inside a 16-texel corner, so the two places keep meeting), always obeying
+//      the rule (no read of an address the other place writes that tick; no double write): every texel = the model
+// The same test runs on Gowin's netlist of the part (tools/part_netlist_check.py: NETLIST is defined there).
+// Run it with run_tests.sh in this folder (2,048 texels, and 1,024: -P texel_ram_tb.BITS=10).
 `timescale 1ns / 1ps
 
 module texel_ram_tb;
@@ -26,7 +34,7 @@ module texel_ram_tb;
         .b_use(b_use), .b_write(b_write), .b_address(b_address), .b_texel_in(b_texel_in), .b_texel(b_texel));
 
     reg [15:0] model [0:SIZE-1];
-    reg [15:0] a_expected = 0, b_expected = 0;      // what each port should show once it has read
+    reg [15:0] a_expected = 0, b_expected = 0;      // what each place must show (once it has read)
     reg a_has_read = 0, b_has_read = 0;
 
     integer failures = 0, wrong = 0, reads = 0, writes = 0, both_busy = 0, seed = 2026;
@@ -36,7 +44,7 @@ module texel_ram_tb;
         else begin $display("  FAIL  %0s: got %0d, expected %0d", what, got_value, expected); failures = failures + 1; end
     endtask
 
-    // one clock, the model takes the same step then both ports are compared with it
+    // one clock with the inputs as set: the model takes the same step; then both places are compared with it
     task tick;
         begin
             if (a_use && !a_write) begin a_expected = model[a_address]; a_has_read = 1; reads = reads + 1; end
@@ -64,7 +72,7 @@ module texel_ram_tb;
         $display("texel_ram test: %0d texels of 16 bits, two places", SIZE);
         @(negedge clk);
 
-        // test 1 fill through A and read back through B, then the other way
+        // 1. fill through A, read back through B; fill through B, read back through A
         idle;
         for (i = 0; i < SIZE; i = i + 1) begin
             a_use = 1; a_write = 1; a_address = i; a_texel_in = (i * 16'h9E37) ^ 16'h5A5A; tick;
@@ -81,17 +89,17 @@ module texel_ram_tb;
         $display("Fill through one place, read back through the other (both ways):");
         check("wrong texels", wrong, 0);
 
-        // test 2 both ports reading in one tick
+        // 2. both places reading in one tick
         wrong = 0;
         for (i = 0; i < 256; i = i + 1) begin
             a_use = 1; a_write = 0; a_address = i * 7 + 3; b_use = 1; b_write = 0; b_address = SIZE - 1 - i * 5; tick;
-            a_address = i * 3; b_address = i * 3; tick;                       // same texel from both
+            a_address = i * 3; b_address = i * 3; tick;                       // the same texel from both
         end
         idle; tick;
         $display("Both places reading in one tick (different addresses, and the same one):");
         check("wrong texels", wrong, 0);
 
-        // test 3 both ports writing in one tick then read back
+        // 3. both places writing in one tick, then read back
         wrong = 0;
         for (i = 0; i < 256; i = i + 1) begin
             a_use = 1; a_write = 1; a_address = 2 * i; a_texel_in = 16'hA000 + i;
@@ -105,34 +113,34 @@ module texel_ram_tb;
         $display("Both places writing in one tick, read back:");
         check("wrong texels", wrong, 0);
 
-        // test 4 one writes while the other reads another address
+        // 4. one writes while the other reads another address
         wrong = 0;
         for (i = 0; i < 256; i = i + 1) begin
             a_use = 1; a_write = 1; a_address = 600 + i; a_texel_in = 16'h1234 ^ i;
-            b_use = 1; b_write = 0; b_address = 599 + i; tick;                // reads what A wrote one tick before
+            b_use = 1; b_write = 0; b_address = 599 + i; tick;                // (reads what A wrote one tick before)
         end
         idle; tick;
         $display("One place writing while the other reads (the texel written a tick earlier):");
         check("wrong texels", wrong, 0);
 
-        // test 5 a ports texel stays until its next read
+        // 5. a place's texel stays until its next read
         wrong = 0;
         a_use = 1; a_write = 0; a_address = 40; b_use = 1; b_write = 0; b_address = 41; tick;
         idle; for (i = 0; i < 5; i = i + 1) tick;                             // idle ticks
-        a_use = 1; a_write = 1; a_address = 40; a_texel_in = 16'hFFFF; tick;  // As own write, even to the address its showing
+        a_use = 1; a_write = 1; a_address = 40; a_texel_in = 16'hFFFF; tick;  // A's own write (even of the address shown)
         b_use = 1; b_write = 1; b_address = 300; b_texel_in = 16'h0F0F; a_use = 0; tick;
         idle; tick;
         $display("A place's texel stays until its next read (idle ticks, writes):");
         check("wrong texels", wrong, 0);
 
-        // test 6 random ticks, half of them in a small corner so the ports keep meeting
+        // 6. random ticks, always obeying the rule
         wrong = 0; reads = 0; writes = 0; both_busy = 0;
         for (i = 0; i < 40000; i = i + 1) begin
             r = $random(seed);
             a_use = (r[1:0] != 0); a_write = r[2]; b_use = (r[4:3] != 0); b_write = r[5];
             a_address = r[6] ? r[10:7] : r[21:11]; b_address = r[22] ? r[26:23] : ($random(seed) & (SIZE - 1));
             a_texel_in = $random(seed); b_texel_in = $random(seed);
-            // both on one address is only allowed if both read
+            // the rule: both at one address is allowed only if both read
             if (a_use && b_use && a_address == b_address && (a_write || b_write)) b_address = b_address ^ 1'b1;
             tick;
         end

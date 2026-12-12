@@ -1,22 +1,22 @@
-// tmds_encoder.v
-// turns one lanes 8 bit color into the 10 bits hdmi sends
-// one encoder per color channel
+//tmds encoder.v
+//turns one lanes 8 bit color into the 10 bits HDMI 
+//one encoder per color channel
 
 module tmds_encoder (
     input wire clk,
-    input wire visible, // 1 send color, 0 send control code
-    input wire [7:0] color,
-    input wire [1:0] control, // lane 0: {vsync, hsync}, lanes 1 and 2: always 0
+    input wire visible, //1 send color, 0 send control code
+    input wire [7:0] color, 
+    input wire [1:0] control, //lane 0: {vsync, hsync}, lanes 1 and 2: always 0
     output reg [9:0] tmds
 );
 
-// the 4 control codes, sent in the hidden parts
-localparam CONTROL_00 = 10'b1101010100; // no sync
-localparam CONTROL_01 = 10'b0010101011; // hsync
-localparam CONTROL_10 = 10'b0101010100; // vsync
-localparam CONTROL_11 = 10'b1010101011; // hsync and vsync
+//the 4 control codes, sent in the hidden parts
+localparam CONTROL_00 = 10'b1101010100; //no sync
+localparam CONTROL_01 = 10'b0010101011; //hsync
+localparam CONTROL_10 = 10'b0101010100; //vsync
+localparam CONTROL_11 = 10'b1010101011; //hsync and vsync
 
-// pick the control code for the current sync signals
+//Pick the control code for the current sync signals
 reg [9:0] control_code;
 
 always @(*) begin
@@ -28,7 +28,7 @@ always @(*) begin
     endcase
 end
 
-// color recipe
+//color recipe
 wire [3:0] ones_in_color = color[0] + color[1] + color[2] + color[3]
     + color[4] + color[5] + color[6] + color[7];
 
@@ -44,24 +44,24 @@ always @(*) begin
             step1[i] = ~(step1[i-1] ^ color[i]);
         else
             step1[i] = step1[i-1] ^ color[i];
-
+        
     end
-    step1[8] = ~use_xnor; // 1 = method a used, 0 = method b
+    step1[8] = ~use_xnor; //1 = method a used, 0 = method b
 end
 
-// color recipe step 2: keep 1 and 0 balanced over time
+//color recipe step 2: keep 1 and 0 balanced over time
 
 wire[3:0] ones_in_step1 = step1[0] + step1[1] + step1[2] + step1[3]
     + step1[4] + step1[5] + step1[6] + step1[7];
 
-wire signed [5:0] word_balance = 2 * ones_in_step1 - 8; // 1s minus 0s in this word
-reg signed [5:0] score; // 1s sent minus 0s sent so far (0 = perfectly balanced)
+wire signed [5:0] word_balance = 2 * ones_in_step1 - 8; //1s minus 0s in this word
+reg signed [5:0] score; //1s sent minus 0s sent so far (0 = perfectly balanced)
 
-// which of the standards 3 cases applies
+//which of the standards 3 cases applies
 wire score_is_even = (score == 0) || (word_balance == 0);
 wire would_get_worse = (score > 0 && word_balance > 0) || (score < 0 && word_balance < 0);
 
-// the clocked part: once per pixel, send either the color code or the control code
+//the clocked  part: once per pixel, send either the color code or the control code
 always @(posedge clk) begin
     if (!visible) begin
         tmds <= control_code;

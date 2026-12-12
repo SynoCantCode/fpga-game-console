@@ -1,14 +1,16 @@
 // fog_tb.v
-// test for the fog unit, checked quad by quad against the reference model
-// a new quad goes in every clock, its q first and its pixel colours later
-// the table and fog colour change between groups while the unit is empty
+// Test for fog.v (the fog unit) against test/fog/fog_model.py, quad for quad, bit for bit. The numbers come from
+// test/fog/make_fog_vectors.py (random q values with every doubling and its edges, random and real tables, all fog,
+// no fog, fogged and not): build/fog/fog_tables.hex, fog_quads.hex, fog_expected.hex.
+// A new quad goes in EVERY clock, as in the raster's lane: its q first, its 4 pixel colours WAIT + 4 clocks later,
+// the fogged pixels 2 clocks after that. The table and fog colour change between groups, once the unit is empty.
 `timescale 1ns / 1ps
 
 module fog_tb;
 
     localparam WAIT = 12, MAX_GROUPS = 64, MAX_QUADS = 65536;
-    localparam LATE = WAIT + 4;                    // pixels come this many clocks after their q
-    localparam OUT = 3;                            // fogged pixels come this many clocks after the pixels
+    localparam LATE = WAIT + 4;                    // the pixels come this many clocks after their q
+    localparam OUT = 3;                            // the fogged pixels come this many clocks after the pixels (3 since 2026-11-15)
 
     reg clk = 0;
     always #5 clk = ~clk;
@@ -24,7 +26,7 @@ module fog_tb;
     reg table_write = 0;  reg [7:0] table_row = 0;  reg [15:0] table_word = 0;
 
     fog #(.WAIT(WAIT)) unit (
-        .clk(clk), .q_in(q_in), .fogged_in(fogged_in), .pixels_in(pixels_in), .pixels_out(pixels_out),
+        .clk(clk), .q_in(q_in), .fogged_in(fogged_in), .pixels_in(pixels_in), .split_in(1'b0), .pixels_out(pixels_out),
         .fog_colour(fog_colour), .table_write(table_write), .table_row(table_row), .table_word(table_word)
     );
 
@@ -42,11 +44,11 @@ module fog_tb;
         $display("fog test: %0d quads", n_quads);
         first = 0;
         while (first < n_quads) begin
-            // this group is quads first to last
+            // this group: quads first .. last
             group = quads[first][7:0];
             last = first;
             while (last + 1 < n_quads && quads[last + 1][7:0] == group) last = last + 1;
-            // write its table and fog colour, the unit is empty now
+            // its table and fog colour, through the write port (the unit is empty now)
             fog_colour = tables[group][4119:4096];
             for (r = 0; r < 256; r = r + 1) begin
                 table_write = 1;  table_row = r[7:0];  table_word = tables[group][16 * r +: 16];
@@ -54,8 +56,8 @@ module fog_tb;
             end
             table_write = 0;
             changed = changed + 1;
-            // clock t, quad first+t gives its q, quad first+t-LATE gives its pixels
-            // and the fogged pixels of quad first+t-LATE-OUT have come out
+            // clock t: quad (first + t) gives its q; quad (first + t - LATE) gives its pixels; the fogged pixels of
+            // quad (first + t - LATE - OUT) have come out
             for (t = 0; t <= (last - first) + LATE + OUT; t = t + 1) begin
                 if (first + t <= last) begin
                     q_in = quads[first + t][40:9];  fogged_in = quads[first + t][8];

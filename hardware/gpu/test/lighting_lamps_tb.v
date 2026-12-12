@@ -1,12 +1,18 @@
-// lighting_lamps_tb.v
-// test for the light unit with the 2 lamps on, checked corner by corner against the reference model
-// the line stalls at random and nothing may move then
-// settings and lamp tables only change while the unit is empty
+// lighting_lamps_tb.v (2026-11-15): lighting_tb.v WITH the 2 LAMPS on (make_light_lamp_vectors.py; the reference is
+// light_model.py's light_corner_lamps2). Each corner's camera-space position is fed as it ENTERS STATION 3 (two
+// moving clocks after its normal, as projection's station 2 gives it); each group's 2 lamp tables are written while
+// the unit is empty. (From lighting_tb.v:)
+// Test for lighting.v (the light unit) against test/lighting/light_model.py, corner for corner, bit for bit.
+// The numbers come from test/lighting/make_light_vectors.py (random corners and settings, the extremes included):
+// build/light/light_settings.hex, light_corners.hex, light_expected.hex.
+// The line STALLS at random (advance = 0 now and then, as when setup can't take a triangle): nothing may move then.
+// The settings change only when no corner is in the unit (as projection makes sure); the normal scale changes with
+// every corner (it rides along).
 `timescale 1ns / 1ps
 
 module lighting_lamps_tb;
 
-    localparam MAX_GROUPS = 256, MAX_CORNERS = 65536, LATENCY = 23;   // LATENCY = how many stations the light unit has
+    localparam MAX_GROUPS = 256, MAX_CORNERS = 65536, LATENCY = 29;   //(2026-11-18: 29 with shine; 26 since 2026-11-17: the unit shares its hardware over the moves; 24 with the lamps; 12 before)
 
     reg clk = 0;
     always #5 clk = ~clk;
@@ -18,25 +24,33 @@ module lighting_lamps_tb;
     integer n_corners;
 
     reg advance = 0;
+    //(2026-11-17) HOW THE UNIT IS FED NOW (as projection does it): the PHASE steps 0, 1, 2, 0, ... on every move and a
+    //corner goes in on a phase-0 move only; its normal stays 3 moves; the turn comes in one ROW a move (row = phase);
+    //the normal scale is given on the corner's moves 3 - 5 (two moves after the corner: scale_q0, scale_q1);
+    //the position one part a move: X on the corner's move 3, Y on 4, Z on 5 (part_q1 .. part_q4)
+    reg [31:0] part_in = 0, part_q1 = 0, part_q2 = 0, part_q3 = 0, part_q4 = 0;
+    reg [1:0] phase = 0;
+    reg [31:0] scale_now = 0, scale_q0 = 0, scale_q1 = 0;
     reg [29:0] normal_in = 0;  reg [31:0] colour_in = 0;  reg lit_in = 0;  reg [31:0] scale_in = 0;
     reg [287:0] turn = 0;  reg [23:0] ambient = 0;  reg [191:0] sun_dirs = 0;  reg [95:0] sun_cols = 0;
+    wire [80:0] turn_row = {turn[(phase * 3 + 2) * 32 +: 27], turn[(phase * 3 + 1) * 32 +: 27], turn[(phase * 3) * 32 +: 27]};
     wire [31:0] colour_out;
     reg [191:0] lamp_pos = 0;  reg [47:0] lamp_cols = 0;  reg [7:0] lamp_rng = 0;
     reg [1:0] lt_write = 0;  reg [7:0] lt_row = 0;  reg [15:0] lt_word = 0;
-    reg [95:0] pos_in = 0, pos_q1 = 0, pos_q2 = 0;   // the position enters station 3, so its the one fed two moves ago
     integer t_i;
 
     lighting unit (
-        .clk(clk), .advance_a(advance), .advance_b(advance),
-        .normal_in(normal_in), .colour_in(colour_in), .lit_in(lit_in), .normal_scale_in(scale_in),
-        .turn(turn), .ambient(ambient), .sun_directions(sun_dirs), .sun_colours(sun_cols),
-        .corner_x(pos_in[31:0]), .corner_y(pos_in[63:32]), .corner_z(pos_in[95:64]), .lamp_positions(lamp_pos),
+        .clk(clk), .advance_a(advance), .advance_b(advance), .phase_in(phase),
+        .normal_in(normal_in), .colour_in(colour_in), .lit_in(lit_in), .shine_in(2'd0), .normal_scale_in(scale_in),
+        .turn_row(turn_row), .ambient(ambient), .sun_directions(sun_dirs), .sun_colours(sun_cols),
+        .position_part(part_in), .lamp_positions(lamp_pos),
         .lamp_colours(lamp_cols), .lamp_ranges(lamp_rng), .lamp_table_write(lt_write), .lamp_table_row(lt_row),
         .lamp_table_word(lt_word),
+        .shine_table_write(2'b00), .shine_table_row(11'd0), .shine_table_word(16'd0),     //(no shine here: kind 0)
         .colour_out(colour_out)
     );
 
-    // which stations hold a real corner, moves on advance like the unit
+    // which stations hold a real corner (the testbench's own record, moving on advance like the unit)
     reg [LATENCY:1] valid = 0;
     integer fed = 0, checked = 0, wrong = 0, stalls = 0, moved_while_stalled = 0;
     integer group, k, seed;
@@ -57,45 +71,46 @@ module lighting_lamps_tb;
         seed = 1;
         group = -1;
         while (checked < n_corners) begin
-            // next corner, a new settings group only once the unit is empty
+            // the next corner (if any): a new settings group only once the unit is empty
             if (fed < n_corners && corner_list[fed][7:0] != group && valid != 0) begin
-                // let the unit empty out first
-                normal_in = 0; colour_in = 0; lit_in = 0; scale_in = 0;
+                // let the unit empty out first (bubbles)
                 advance = 1;
             end else begin
                 if (fed < n_corners && corner_list[fed][7:0] != group) begin
                     group = corner_list[fed][7:0];
                     {lamp_rng, lamp_cols, lamp_pos, sun_cols, sun_dirs, ambient, turn} = settings[group];
-                    // write the 2 lamp tables while the unit is empty
+                    // the 2 lamp tables (the unit is empty here; nothing moves while they're written)
                     for (t_i = 0; t_i < 512; t_i = t_i + 1) begin
                         @(negedge clk); lt_write = (t_i < 256) ? 2'b01 : 2'b10; lt_row = t_i[7:0];
                         lt_word = lamp_tables[group * 512 + t_i];
                     end
                     @(negedge clk); lt_write = 2'b00;
                 end
-                advance = ($random(seed) & 7) != 0;               // stall about 1 tick in 8
+                advance = ($random(seed) & 7) != 0;               // a stall about 1 tick in 8
             end
             if (!advance) begin
-                // stall, the output must not change
+                // a stall: the output must not change
                 stalls = stalls + 1;
                 held_colour = colour_out;
                 tick;
                 if (colour_out !== held_colour) moved_while_stalled = moved_while_stalled + 1;
             end else begin
-                // feed a corner if its in the current group, else an empty one
-                pos_in = pos_q2;                                   // the corner fed two moves ago enters station 3 now
-                if (fed < n_corners && corner_list[fed][7:0] == group) begin
-                    {normal_in, colour_in, lit_in, scale_in} = corner_list[fed][102:8];
-                    pos_q2 = pos_q1; pos_q1 = corner_list[fed][198:103];
+                // feed a corner if it belongs to the current group (on a phase-0 move only), else a bubble
+                colour_in = 0; lit_in = 0;                         // (read on the corner's move 1 only)
+                part_in = part_q1; part_q1 = part_q2; part_q2 = part_q3; part_q3 = part_q4; part_q4 = 0;
+                if (phase == 0 && fed < n_corners && corner_list[fed][7:0] == group) begin
+                    {normal_in, colour_in, lit_in, scale_now} = corner_list[fed][102:8];
+                    {part_q4, part_q3, part_q2} = corner_list[fed][198:103];   // Z, Y, X: on its moves 5, 4, 3
                     valid = {valid[LATENCY-1:1], 1'b1};
                     fed = fed + 1;
                 end else begin
-                    normal_in = 0; colour_in = 0; lit_in = 0; scale_in = 0;
-                    pos_q2 = pos_q1; pos_q1 = 0;
+                    if (phase == 0) begin normal_in = 0; scale_now = 0; end    // (a corner's normal stays 3 moves)
                     valid = {valid[LATENCY-1:1], 1'b0};
                 end
+                scale_in = scale_q1; scale_q1 = scale_q0; scale_q0 = scale_now;
                 tick;
-                // what left the last station on this tick
+                phase = (phase == 2) ? 0 : phase + 1;
+                // what left the unit on this tick (the corner's move 29)
                 if (valid[LATENCY]) begin
                     if (colour_out !== expected[checked]) begin
                         wrong = wrong + 1;

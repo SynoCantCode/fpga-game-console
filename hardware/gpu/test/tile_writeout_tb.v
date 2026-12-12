@@ -1,6 +1,18 @@
 // tile_writeout_tb.v
-// tests tile_writeout.v with the real tile_memory, arbiter and a fake frame buffer
-// each sample is made from its screen position so a misplaced pixel or wrong average shows up
+// Test for tile_writeout.v on the real path: tile_memory -> tile_writeout -> memory_arbiter (port 2) -> fake memory
+// controller (a whole 1280 x 720 frame buffer), with a "display" on port 1 reading at the real display's pace.
+// 2x ANTI-ALIASING (2026-11-12; was 4x): each pixel has SPP = 2 samples in the tile memory, and the write-out sends
+// their average. Each tile is filled with samples made from where their pixel is on the screen (X and Y inside the
+// colour), all different, so
+// any pixel in the wrong place, or a wrong average, shows up. Checks:
+//   1. start-up wipe (send_to_memory = 0): nothing is written to memory
+//   2. tiles at the corners, edges and middle of the screen: every pixel's average lands exactly at its place
+//   3. the bottom row of tiles (16 pixels tall): rows below the screen are never written
+//   4. nothing outside the tiles is touched
+//   5. while one tile is written out, the next one is drawn into the other side (both at once)
+//   6. after its write-out, every side is wiped clean (background colour, depth 0)
+//   7. no handshake mistakes at the memory controller
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module tile_writeout_tb;
@@ -11,12 +23,12 @@ module tile_writeout_tb;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // tile_memory, driven by the test
+    // ---- tile_memory, driven by the test as the "lanes" ----
     reg swap = 0;
     reg [31:0] clear_colour = 32'hFF10_2030;
     reg [9:0] draw_read_quad = 0, draw_write_quad = 0;
-    wire [9:0] colour_write_quad = draw_write_quad;   // same quad here
-    localparam SLOTS = 8, SPP = 2;                                       // 2x aa, 4 pixels x 2 samples
+    wire [9:0] colour_write_quad = draw_write_quad;   // (the same quad here)
+    localparam SLOTS = 8, SPP = 2;                                       // 2x anti-aliasing: 4 pixels x 2 samples
     reg [SLOTS-1:0] colour_write_enable = 0, depth_write_enable = 0;     // slot = pixel x SPP + sample
     reg [SLOTS*32-1:0] draw_write_colour = 0, draw_write_depth = 0;
     wire [SLOTS*32-1:0] draw_read_colour, draw_read_depth, out_colour;
@@ -24,13 +36,13 @@ module tile_writeout_tb;
 
     tile_memory tiles (
         .clk(clk), .reset(reset), .swap(swap), .clear_colour(clear_colour),
-        .draw_read_quad(draw_read_quad), .draw_read_colour(draw_read_colour), .draw_read_depth(draw_read_depth),
+        .draw_read_quad(draw_read_quad), .colour_read_quad(draw_read_quad), .draw_read_colour(draw_read_colour), .draw_read_depth(draw_read_depth),
         .draw_write_quad(draw_write_quad), .colour_write_quad(colour_write_quad), .colour_write_enable(colour_write_enable),
         .depth_write_enable(depth_write_enable), .draw_write_colour(draw_write_colour),
         .draw_write_depth(draw_write_depth),
         .out_quad(out_quad), .out_take(out_take), .out_colour(out_colour));
 
-    // the write-out
+    // ---- the write-out ----
     reg start = 0, send_to_memory = 0;
     reg [4:0] tile_x = 0;  reg [4:0] tile_y = 0;
     wire busy, done;
@@ -46,8 +58,8 @@ module tile_writeout_tb;
 
     wire calibrated, cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, mem_rd_valid;
 
-    // a display on port 1 reading at about the real displays pace
-    // it has top priority so it must not ask nonstop
+    // ---- a display on port 1, at the real display's pace: about 1 burst every 14 clocks (221 MB/s of 3.2 GB/s).
+    //      (it has top priority, so it must not ask nonstop: the arbiter counts on that, like the real frame reader)
     reg display_req = 0;  reg [24:0] display_burst = 0;  integer display_wait = 0;
     always @(posedge clk) begin
         #1;
@@ -62,7 +74,7 @@ module tile_writeout_tb;
     end
     assign req[0] = 0;  assign req[1] = display_req;  assign req[3] = 0;  assign req[4] = 0;
 
-    // arbiter and fake memory
+    // ---- the arbiter and the fake memory ----
     wire [2:0] cmd;  wire [28:0] addr;  wire [255:0] wr_data, mem_rd_data;  wire [31:0] wr_data_mask;
 
     memory_arbiter #(.PORTS(5)) arbiter (
@@ -81,7 +93,7 @@ module tile_writeout_tb;
         .wr_data_rdy(wr_data_rdy), .wr_data_en(wr_data_en), .wr_data_end(wr_data_end), .wr_data(wr_data),
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data));
 
-    // helpers
+    // ---- helpers ----
     integer failures = 0;
 
     task check(input [8*60-1:0] what, input integer got_value, input integer expected);
@@ -93,12 +105,14 @@ module tile_writeout_tb;
         begin @(posedge clk); #1; end
     endtask
 
-    // sample k of the pixel at x y, made from its own position
+    // sample k of the pixel at screen (X, Y): made from its own position, so a misplaced pixel can't look right;
+    // the samples differ (k changes each byte differently)
     function [31:0] sample_for(input integer x, input integer y, input integer k);
         sample_for = {4'hA, x[11:0], y[11:0], 4'h5} ^ (k * 32'h1D2B_3967);
     endfunction
 
-    // what the pixel should be in the frame buffer, the rounded average of its samples
+    // what the pixel at (X, Y) should be in the frame buffer: each byte (channel) the average of its SPP samples,
+    // rounded to the nearest: (sum + SPP / 2) / SPP
     function [31:0] pixel_for(input integer x, input integer y);
         integer c, k, sum;
         begin
@@ -110,15 +124,15 @@ module tile_writeout_tb;
         end
     endfunction
 
-    // fill the drawing side one quad per clock
+    // fill the drawing side, one quad per clock, as tile (tx, ty) would be drawn
     task draw_tile(input integer tx, input integer ty);
         integer q, t, x, y;
         begin
             colour_write_enable = {SLOTS{1'b1}}; depth_write_enable = {SLOTS{1'b1}};
             for (q = 0; q < 512; q = q + 1) begin
                 draw_write_quad = q;
-                for (t = 0; t < SLOTS; t = t + 1) begin
-                    x = tx * 64 + (q % 32) * 2 + (t / SPP) % 2;      // pixel 0 top left, 1 top right, 2 bottom left, 3 bottom right
+                for (t = 0; t < SLOTS; t = t + 1) begin              // slot t = pixel (t / SPP) x SPP + sample (t % SPP)
+                    x = tx * 64 + (q % 32) * 2 + (t / SPP) % 2;      //  pixel 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
                     y = ty * 32 + (q / 32) * 2 + (t / SPP) / 2;
                     draw_write_colour[t * 32 +: 32] = sample_for(x, y, t % SPP);
                     draw_write_depth[t * 32 +: 32] = 32'h1234 + q;
@@ -142,11 +156,11 @@ module tile_writeout_tb;
     task wait_done;
         begin
             while (!done) tick;
-            repeat (8) tick;   // let the last writes land
+            repeat (8) tick;   // the last writes may still be in the arbiter's output buffer for a clock or two
         end
     endtask
 
-    // check a tile in the frame buffer, adds to wrong
+    // check tile (tx, ty) in the frame buffer: every on-screen pixel right. Adds to "wrong"
     integer wrong = 0;
     task check_tile_in_memory(input integer tx, input integer ty);
         integer x, y, burst;
@@ -163,7 +177,7 @@ module tile_writeout_tb;
             end
     endtask
 
-    // is the drawing side all clean, adds to wrong
+    // is the drawing side all clean? (background colour, depth 0). Adds to "wrong"
     task check_drawing_side_clean;
         integer q;
         for (q = 0; q < 512; q = q + 1) begin
@@ -172,12 +186,14 @@ module tile_writeout_tb;
         end
     endtask
 
-    // tiles to try, corners, edges, the middle and the short bottom row
+    // the tiles to try: corners, edges, the middle, and the short bottom row
     integer tile_list_x [0:5];
     integer tile_list_y [0:5];
     integer n, i, writes_before, nonzero, expected_bursts, start_time, clocks_taken;
 
-    // count write-out writes that go to the burst right after the last one
+    // a watchdog: if something gets stuck, say where instead of running forever
+    // (2026-11-13) ROW ORDER: a write-out write to the burst right after the previous one (same DDR3 row) counts as
+    // "next door"; writes in row order are next door 7 times in 8
     integer wo_writes = 0, wo_next_door = 0;
     reg [28:0] wo_last_addr = 0;
     always @(posedge clk) if (grant[2]) begin
@@ -186,7 +202,6 @@ module tile_writeout_tb;
         wo_last_addr = gpu_addr;
     end
 
-    // watchdog
     initial begin
         #20_000_000;
         $display("  FAIL  stuck: write-out sender %0d, busy %0d, req %0d, quad row %0d, strip %0d, time %0d ns",
@@ -195,11 +210,11 @@ module tile_writeout_tb;
     end
 
     initial begin
-        tile_list_x[0] = 0;  tile_list_y[0] = 0;     // top left
-        tile_list_x[1] = 19; tile_list_y[1] = 0;     // top right
-        tile_list_x[2] = 7;  tile_list_y[2] = 11;    // middle
-        tile_list_x[3] = 0;  tile_list_y[3] = 22;    // bottom left, 16 pixels tall
-        tile_list_x[4] = 19; tile_list_y[4] = 22;    // bottom right
+        tile_list_x[0] = 0;  tile_list_y[0] = 0;     // top-left
+        tile_list_x[1] = 19; tile_list_y[1] = 0;     // top-right
+        tile_list_x[2] = 7;  tile_list_y[2] = 11;    // the middle
+        tile_list_x[3] = 0;  tile_list_y[3] = 22;    // bottom-left (16 pixels tall)
+        tile_list_x[4] = 19; tile_list_y[4] = 22;    // bottom-right
         tile_list_x[5] = 12; tile_list_y[5] = 21;    // just above the bottom row
 
         $display("tile_writeout test: tile_memory -> write-out -> arbiter (port 2) -> fake DDR3, a display competing");
@@ -207,19 +222,19 @@ module tile_writeout_tb;
         tick; reset = 0;
         wait (calibrated); tick;
 
-        // test 1 startup wipe of both sides, nothing should reach memory
+        // 1. start-up wipe of both sides: nothing may reach memory
         writes_before = memory.writes_taken;
         do_swap;                                  // side 0 writes out
         begin_writeout(0, 0, 0); wait_done;
         do_swap;                                  // side 1 writes out
         begin_writeout(0, 0, 0); wait_done;
-        do_swap;                                  // side 0 draws, side 1 waits
+        do_swap;                                  // side 0 draws, side 1 (clean) waits
         $display("Start-up wipe (send_to_memory = 0):");
         check("writes that reached memory", memory.writes_taken - writes_before, 0);
         wrong = 0; check_drawing_side_clean;
         check("pixels not clean on the drawing side", wrong, 0);
 
-        // test 2 write out each tile while drawing the next one
+        // 2 + 5. draw tile 0; then for each tile: swap, write it out WHILE drawing the next one
         draw_tile(tile_list_x[0], tile_list_y[0]);
         start_time = $time;
         for (n = 0; n < 6; n = n + 1) begin
@@ -235,7 +250,7 @@ module tile_writeout_tb;
         $display("Six tiles (corners, edges, middle, bottom row), each written out while the next was drawn:");
         check("pixels wrong or misplaced in the frame buffer", wrong, 0);
 
-        // test 3 only the right bursts were written, nothing below the screen
+        // 3 + 4. exactly the right bursts were written: 4 full tiles x 256 + 2 bottom tiles x 128, nothing else
         nonzero = 0;
         for (i = 0; i < FRAME_BURSTS; i = i + 1) if (memory.memory[i] !== 256'd0) nonzero = nonzero + 1;
         expected_bursts = 4 * 256 + 2 * 128;
@@ -243,13 +258,13 @@ module tile_writeout_tb;
         check("bursts written in the frame buffer", nonzero, expected_bursts);
         check("writes taken by the memory", memory.writes_taken, expected_bursts);
 
-        // test 4 the side just written out is clean
+        // 6. the side just written out is clean
         do_swap;
         wrong = 0; check_drawing_side_clean;
         $display("After its write-out, the side is wiped:");
         check("pixels not clean", wrong, 0);
 
-        // test 5 no handshake mistakes and writes go in row order
+        // 7.
         $display("The memory controller's view:");
         check("handshake mistakes", memory.protocol_mistakes, 0);
         $display("In memory-row order (2026-11-13): %0d of %0d write-out writes went to the burst next door", wo_next_door, wo_writes);

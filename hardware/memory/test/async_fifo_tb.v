@@ -1,6 +1,11 @@
 // async_fifo_tb.v
-// fifo test with 2 unrelated clocks, numbers go in counting up and must come out in the same order
-// 3 phases both random, fast writer slow reader (must fill), slow writer fast reader (must run dry)
+// Test for async_fifo.v with two unrelated clocks: 100 MHz writing, 74.17 MHz reading (the memory side and the display).
+// The writer puts in numbers 0, 1, 2, 3 ... (each filling all 256 bits); the reader checks they come out exactly in
+// that order, none lost, none doubled, none corrupted. Three phases:
+//   1. both busy at random moments
+//   2. a fast writer and a slow reader: the FIFO must fill up and say "full" (and never overflow)
+//   3. a slow writer and a fast reader: the FIFO must run dry and say "empty" (and never hand out garbage)
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module async_fifo_tb;
@@ -9,7 +14,7 @@ module async_fifo_tb;
 
     reg write_clk = 0, read_clk = 0;
     always #5     write_clk = ~write_clk;   // 100 MHz
-    always #6.741 read_clk  = ~read_clk;    // 74.17 MHz
+    always #6.741 read_clk  = ~read_clk;    // 74.17 MHz: the two drift past each other all the time
 
     reg write_reset = 1, read_reset = 1;
     reg write_en = 0, read_en = 0;
@@ -25,14 +30,14 @@ module async_fifo_tb;
     );
 
     function [WIDTH-1:0] value_for(input integer n);
-        value_for = {8{n[31:0]}};             // the number n repeated across all 256 bits
+        value_for = {8{n[31:0]}};             // the number n, repeated across all 256 bits
     endfunction
 
-    // how eager each side is, percent chance of acting on a tick
+    // ---- How eager each side is (changes per phase): percent chance of wanting to act on a tick ----
     integer write_eagerness = 50, read_eagerness = 50;
     reg running = 0;
 
-    // the writer
+    // ---- The writer (100 MHz side): decides between edges, the FIFO takes it on the next rising edge ----
     integer written = 0, times_full = 0, max_count = 0;
     always @(posedge write_clk) begin
         if (write_en && !full) written = written + 1;            // the edge just took an entry
@@ -44,7 +49,7 @@ module async_fifo_tb;
         write_data = value_for(written);
     end
 
-    // the reader, checks every entry it takes
+    // ---- The reader (74 MHz side): checks every entry it takes ----
     integer taken = 0, wrong = 0, times_empty = 0;
     always @(posedge read_clk) begin
         if (read_en && !empty) begin
@@ -58,7 +63,7 @@ module async_fifo_tb;
     end
     always @(negedge read_clk) read_en = running && (($urandom % 100) < read_eagerness);
 
-    // check helper
+    // ---- Reporting helper ----
     integer failures = 0;
 
     task check(input string what, input integer got, input integer low, input integer high);
@@ -70,7 +75,7 @@ module async_fifo_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     integer full_before, empty_before;
 
     initial begin
@@ -81,11 +86,11 @@ module async_fifo_tb;
         repeat (5) @(posedge read_clk);
         running = 1;
 
-        // phase 1 both at random
+        // Phase 1: both at random
         write_eagerness = 50; read_eagerness = 60;
         #200_000;
 
-        // phase 2 fast writer slow reader, it must fill up
+        // Phase 2: fast writer, slow reader: it must fill up
         full_before = times_full;
         write_eagerness = 90; read_eagerness = 10;
         #200_000;
@@ -93,14 +98,14 @@ module async_fifo_tb;
         check("ticks the FIFO said full", (times_full - full_before) > 0, 1, 1);
         check("most entries ever in (the FIFO holds 256)", max_count, 250, 256);
 
-        // phase 3 slow writer fast reader, it must run dry
+        // Phase 3: slow writer, fast reader: it must run dry
         empty_before = times_empty;
         write_eagerness = 5; read_eagerness = 95;
         #200_000;
         $display("Slow writer, fast reader:");
         check("ticks the FIFO said empty", (times_empty - empty_before) > 0, 1, 1);
 
-        // stop writing and let the reader empty it
+        // Stop writing, let the reader empty it
         write_eagerness = 0; read_eagerness = 100;
         #50_000;
         running = 0;

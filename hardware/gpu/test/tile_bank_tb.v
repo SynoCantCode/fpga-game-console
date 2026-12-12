@@ -1,6 +1,13 @@
 // tile_bank_tb.v
-// test for tile_bank, one bank of the tile memory, 512 pixels of 32 bits
-// a plain array model says what every read should return
+// Test for tile_bank.v (one quarter of the GPU's tile memory: 512 pixels of 32 bits).
+// A simple model (a plain array) says what every read should return. Checks:
+//   1. fill all 512 addresses, read them all back: every pixel right
+//   2. a read takes exactly one clock: the pixel appears on the tick after its address, not held
+//   3. write_enable low: nothing changes
+//   4. reading and writing at the same time, at different addresses: both work in the same clock
+//   5. reading and writing the SAME address in the same clock: the read gets the OLD pixel (good to know for later)
+//   6. 20,000 random clocks of reads and writes at once, all matching the model
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module tile_bank_tb;
@@ -27,7 +34,7 @@ module tile_bank_tb;
         else begin $display("  FAIL  %0s: got %0d, expected %0d", what, got_value, expected); failures = failures + 1; end
     endtask
 
-    // one clock, set inputs after the falling edge and look just after the rising edge
+    // one clock: set the inputs just after a falling edge, let the rising edge happen, look just after it
     task tick;
         begin @(posedge clk); #1; end
     endtask
@@ -47,7 +54,7 @@ module tile_bank_tb;
         $display("tile_bank test: one bank of the tile memory (512 x 32 bits)");
         @(negedge clk);
 
-        // test 1 fill every address with its own pattern then read them all back
+        // 1. fill every address with its own pattern, then read them all back
         for (i = 0; i < 512; i = i + 1) begin
             write_enable = 1; write_address = i; write_data = {i[9:0], 6'b101010, ~i[9:0], 6'b010101};
             model[i] = write_data;
@@ -62,22 +69,22 @@ module tile_bank_tb;
         $display("Fill all 512 pixels, read them all back:");
         check("wrong pixels", wrong, 0);
 
-        // test 2 a read takes one clock, the old pixel stays until the tick
+        // 2. one clock to read: change the address, and the output must still show the OLD pixel until the tick
         read_address = 10; tick;                      // now showing pixel 10
-        read_address = 20; #2;                        // between ticks, still pixel 10
+        read_address = 20; #2;                        // between ticks: still pixel 10
         held = (read_data === model[10]);
-        tick;                                         // now pixel 20
+        tick;                                         // the tick: now pixel 20
         $display("A read takes one clock:");
         check("still the old pixel before the tick (1 = yes)", held, 1);
         check("the new pixel right after the tick (1 = yes)", read_data === model[20], 1);
 
-        // test 3 write_enable low, nothing may change
+        // 3. write_enable low: try to write, nothing may change
         write_enable = 0; write_address = 5; write_data = 32'hFFFF_FFFF; tick;
         read_address = 5; tick;
         $display("write_enable low:");
         check("pixel 5 unchanged (1 = yes)", read_data === model[5], 1);
 
-        // test 4 read one address while writing another in the same clock
+        // 4. read one address while writing another, in the same clock
         write_enable = 1; write_address = 100; write_data = 32'hCAFE_0100; read_address = 200;
         tick;
         model[100] = 32'hCAFE_0100;
@@ -87,7 +94,7 @@ module tile_bank_tb;
         read_address = 100; tick;
         check("the write landed (1 = yes)", read_data === 32'hCAFE_0100, 1);
 
-        // test 5 read and write the same address in the same clock, the read gets the old pixel
+        // 5. read and write the same address in the same clock
         old_value = model[300]; new_value = 32'h1234_5678;
         write_enable = 1; write_address = 300; write_data = new_value; read_address = 300;
         tick;
@@ -98,8 +105,8 @@ module tile_bank_tb;
         tick;
         check("one clock later, the new one (1 = yes)", read_data === new_value, 1);
 
-        // test 6 random reads and writes every clock
-        // expected read is taken before this clocks write lands
+        // 6. random reads and writes, both every clock
+        // (the expected read is worked out BEFORE this clock's write lands: a read sees the old pixel)
         wrong = 0;
         for (n = 0; n < 20000; n = n + 1) begin
             read_address = $urandom % 512;

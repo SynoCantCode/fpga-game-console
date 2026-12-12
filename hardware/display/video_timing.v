@@ -1,6 +1,6 @@
-// video_timing.v
-// counts across every pixel of 1280x720 at 60hz (720p)
-// one clock tick = one pixel
+//video_timing.v
+//Counts across every pixel of 1280x720 @ 60hz (720p)
+//One clock tick = one pixel, so 74.25MHz.
 
 module video_timing (
     input wire clk,
@@ -12,14 +12,14 @@ module video_timing (
     output wire vsync
 );
 
-// one row in pixels
+//One row in pixels
 localparam H_VISIBLE = 1280;
 localparam H_FRONT_PORCH = 110;
 localparam H_SYNC = 40;
 localparam H_BACK_PORCH = 220;
-localparam H_TOTAL = H_VISIBLE + H_FRONT_PORCH + H_SYNC + H_BACK_PORCH; // 1650
+localparam H_TOTAL = H_VISIBLE + H_FRONT_PORCH + H_SYNC + H_BACK_PORCH; //1650
 
-// row counter
+//Row counter:
 
 wire at_end_of_row = (x == H_TOTAL - 1);
 
@@ -33,14 +33,14 @@ always @(posedge clk) begin
     end
 end
 
-// one frame in rows
+//One frame in rows
 localparam V_VISIBLE = 720;
 localparam V_FRONT_PORCH = 5;
 localparam V_SYNC = 5;
 localparam V_BACK_PORCH = 20;
-localparam V_TOTAL = V_VISIBLE + V_FRONT_PORCH + V_SYNC + V_BACK_PORCH; // 750
+localparam V_TOTAL = V_VISIBLE + V_FRONT_PORCH + V_SYNC + V_BACK_PORCH; //750
 
-// frame counter, one row further each time
+//Frame counter: one row further each time
 wire at_end_of_frame = (y == V_TOTAL - 1);
 
 always @(posedge clk) begin
@@ -55,7 +55,7 @@ always @(posedge clk) begin
     end
 end
 
-// signals for the tv
+//Signals for the TV
 localparam H_SYNC_START = H_VISIBLE + H_FRONT_PORCH;
 localparam H_SYNC_END = H_VISIBLE + H_FRONT_PORCH + H_SYNC;
 localparam V_SYNC_START = V_VISIBLE + V_FRONT_PORCH;

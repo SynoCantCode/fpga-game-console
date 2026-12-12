@@ -1,16 +1,26 @@
 // frame_reader_tb.v
-// frame reader on the real memory path with a hungry fake gpu competing the whole time
-// small fake screen with a known picture, checks every pixel, no underruns, no fifo overflow,
-// recovery after a glitch, and that a buffer switch only happens at the top of a frame
+// Test for frame_reader.v, on the real memory path: frame_reader -> memory_arbiter (port 1) -> fake memory controller,
+// with a hungry "GPU" on port 2 competing for memory the whole time. Two clocks: memory side 100 MHz, display 74.17 MHz.
+// A small pretend screen (64 x 16 pixels, so it simulates quickly) is filled with a known picture in the fake memory.
+// The pretend display asks for pixels like the real one (rows of visible pixels, hidden ticks, hidden rows below).
+// Checks:
+//   1. every visible pixel of every frame (after the first) is the right colour for its spot
+//   2. no underruns once running (the frame reader keeps up, even with the GPU competing)
+//   3. the FIFO is never written while full (the "never over-ask" rule holds)
+//   4. after a deliberate glitch (the display takes one pixel too many), the next frame is right again
+//   5. switching buffers: the same picture is also in a second buffer (blocks 256 ..), and "show_start" flips between
+//      the two at random moments (often mid-frame). The pixels must stay right, and every frame must be read from ONE
+//      buffer only, start to finish (a switch only takes effect at the top of the picture)
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module frame_reader_tb;
 
-    // the fake screen
+    // ---- The pretend screen ----
     localparam WIDTH = 64, HEIGHT = 16;                 // visible pixels
     localparam ROW_TICKS = 100;                         // 64 visible + 36 hidden ticks per row
     localparam ROWS = 20;                               // 16 visible + 4 hidden rows per frame
-    localparam FRAME_BURSTS = WIDTH * HEIGHT / 8;
+    localparam FRAME_BURSTS = WIDTH * HEIGHT / 8;       // 128
     localparam FRAMES = 8;
 
     reg mem_clk = 0, pixel_clk = 0;
@@ -18,12 +28,12 @@ module frame_reader_tb;
     always #6.741 pixel_clk = ~pixel_clk;               // 74.17 MHz
     reg mem_reset = 1, pixel_reset = 1;
 
-    // what each pixel should be, made from its spot
+    // ---- What each pixel should be: 0xAARRGGBB made from its spot ----
     function [31:0] picture(input integer px, input integer py);
         picture = {8'hFF, px[7:0] * 8'd4, py[7:0] * 8'd16, (px[7:0] + py[7:0]) ^ 8'h5A};
     endfunction
 
-    // the memory path
+    // ---- The memory path ----
     wire [4:0] req, grant, rd_valid;
     wire [255:0] rd_data;
     wire [2:0] fr_cmd;  wire [28:0] fr_addr;
@@ -46,7 +56,7 @@ module frame_reader_tb;
         .red(red), .green(green), .blue(blue), .underruns(underruns)
     );
 
-    // arbiter, port 1 is the frame reader and port 2 the hungry gpu, the rest unused
+    // the arbiter: port 0 unused, port 1 the frame reader, port 2 a hungry "GPU" writing elsewhere, 3 and 4 unused
     assign req[0] = 0;  assign req[2] = gpu_req;  assign req[3] = 0;  assign req[4] = 0;
     memory_arbiter #(.PORTS(5)) arbiter (
         .clk(mem_clk), .reset(mem_reset),
@@ -67,7 +77,7 @@ module frame_reader_tb;
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data)
     );
 
-    // fill the frame buffer in the fake memory with the picture
+    // ---- Fill the fake memory's frame buffer (blocks 0 .. 127) with the picture ----
     integer b, k, px, py;
     initial begin
         #1;   // after the fake memory has cleared itself
@@ -76,25 +86,25 @@ module frame_reader_tb;
                 px = (b * 8 + k) % WIDTH;
                 py = (b * 8 + k) / WIDTH;
                 memory.memory[b][k*32 +: 32] = picture(px, py);
-                memory.memory[256 + b][k*32 +: 32] = picture(px, py);     // second buffer gets the same picture
+                memory.memory[256 + b][k*32 +: 32] = picture(px, py);     // the second buffer: the same picture
             end
     end
 
-    // switch buffers at random moments and check each frame is read from one buffer only
+    // ---- Switching buffers at random moments, and checking each frame is read from one buffer only ----
     integer flips = 0, frames_from_b = 0, mixed_reads = 0;
     reg [24:0] frame_base = 0;
     always @(posedge mem_clk) begin
         if (!mem_reset && ($urandom % 300) == 0) begin show_start <= (show_start == 0) ? 25'd256 : 25'd0; flips = flips + 1; end
         if (!mem_reset && grant[1]) begin
-            if (reader.next_burst == 0) begin                       // first burst of a frame tells which buffer
+            if (reader.next_burst == 0) begin                       // the first burst of a frame: its buffer
                 frame_base = fr_addr[27:3];
                 if (frame_base == 256) frames_from_b = frames_from_b + 1;
             end else if (fr_addr[27:3] != frame_base + reader.next_burst)
-                mixed_reads = mixed_reads + 1;                       // a burst from another buffer mid frame
+                mixed_reads = mixed_reads + 1;                       // a burst from another buffer mid-frame
         end
     end
 
-    // hungry gpu, writes nonstop to blocks that arent the frame buffer
+    // ---- The hungry GPU: writes to blocks 500 .. 999 nonstop (never touching the frame buffer) ----
     always @(posedge mem_clk) begin
         #1;
         if (!mem_reset && calibrated) begin
@@ -104,11 +114,12 @@ module frame_reader_tb;
     end
     initial gpu_addr = {1'b0, 25'd500, 3'b000};
 
-    // the fake displays timing
+    // ---- The pretend display's timing ----
     integer tick_in_row = 0, row = 0, frame = 0;
-    reg glitch_now = 0;                        // 1 for one tick = take one pixel too many
+    reg glitch_now = 0;                        // 1 for one tick: take one pixel too many
+    reg miss_now = 0;                          // 1 for one tick: a visible pixel is NOT taken (one too few)
     reg running = 0;
-    assign visible = ((tick_in_row < WIDTH) && (row < HEIGHT) && running) || glitch_now;
+    assign visible = ((tick_in_row < WIDTH) && (row < HEIGHT) && running && !miss_now) || glitch_now;
     assign below_picture = (row >= HEIGHT) && running;
 
     always @(posedge pixel_clk) if (running) begin
@@ -119,14 +130,14 @@ module frame_reader_tb;
         end else tick_in_row <= tick_in_row + 1;
     end
 
-    // check every visible pixel
+    // ---- Checking every visible pixel ----
     integer wrong [0:FRAMES];
     integer checked = 0;
     initial for (k = 0; k <= FRAMES; k = k + 1) wrong[k] = 0;
 
     always @(posedge pixel_clk) begin
         if (running && visible && !glitch_now && frame >= 1 && frame < FRAMES) begin
-            if ({red, green, blue} !== (picture(tick_in_row, row) & 32'h00FFFFFF)) begin   // screen shows rgb not alpha
+            if ({red, green, blue} !== (picture(tick_in_row, row) & 32'h00FFFFFF)) begin   // the screen shows RGB, not alpha
                 if (wrong[frame] < 3) $display("        frame %0d, pixel (%0d, %0d): got %h, expected %h",
                                                frame, tick_in_row, row, {red, green, blue}, picture(tick_in_row, row) & 32'h00FFFFFF);
                 wrong[frame] = wrong[frame] + 1;
@@ -135,12 +146,13 @@ module frame_reader_tb;
         end
     end
 
-    // the fifo must never be written while full
+    // ---- The FIFO must never be written while full ----
     integer overflows = 0;
     always @(posedge mem_clk) if (reader.fifo.full && rd_valid[1]) overflows = overflows + 1;
 
-    // count runs, the readers grants should come in runs of neighbouring reads
-    // a run ends when another ports command goes to memory in between
+    // ---- (2026-11-13) RUNS: the reader's grants come in runs of neighbouring reads (DDR3 stays in one row) ----
+    // A run ends when ANOTHER port's command goes to memory between two of the reader's (a tick where nobody is
+    // granted, e.g. the memory busy, switches nothing). Counted once running (after the first fill).
     integer runs = 0, run_grants = 0;
     reg last_was_reader = 0;
     always @(posedge mem_clk) if (running && grant != 0) begin
@@ -151,7 +163,7 @@ module frame_reader_tb;
         last_was_reader = grant[1];
     end
 
-    // check helper
+    // ---- Reporting helper ----
     integer failures = 0;
 
     task check(input string what, input integer got, input integer low, input integer high);
@@ -163,7 +175,7 @@ module frame_reader_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     integer underruns_after_start, glitch_frame;
 
     initial begin
@@ -172,27 +184,35 @@ module frame_reader_tb;
         mem_reset = 0;
         pixel_reset = 0;
         wait (calibrated);
-        repeat (2000) @(posedge mem_clk);    // let the frame reader fill the fifo
+        repeat (2000) @(posedge mem_clk);    // let the frame reader fill the FIFO
         @(negedge pixel_clk);
         running = 1;
 
         wait (frame == 1);
         underruns_after_start = underruns;
 
-        // the glitch, halfway through frame 4 the display takes one pixel too many
-        wait (frame == 4 && row == 8 && tick_in_row == 80);   // in the hidden part of the row
+        // the glitch: halfway through frame 4, the display takes one pixel too many
+        wait (frame == 4 && row == 8 && tick_in_row == 80);   // in the hidden part of the row: a pixel nobody asked for
         @(negedge pixel_clk); glitch_now = 1;
         @(negedge pixel_clk); glitch_now = 0;
         glitch_frame = 4;
+
+        // (2026-12-03) the opposite glitch: halfway through frame 5, the display MISSES one pixel. That leaves part of
+        // an entry in the FIFO at the end of the frame, so below the picture the reader must THROW AWAY entries until
+        // the front one is a frame start (the logic made 2-step for timing that day). Frames 6 - 7 must be right.
+        wait (frame == 5 && row == 8 && tick_in_row == 10);   // a visible pixel
+        @(negedge pixel_clk); miss_now = 1;
+        @(negedge pixel_clk); miss_now = 0;
 
         wait (frame == FRAMES);
         running = 0;
 
         $display("Every visible pixel (frames 1 .. %0d):", FRAMES - 1);
-        check("pixels checked", checked, (FRAMES - 1) * WIDTH * HEIGHT - 1, (FRAMES - 1) * WIDTH * HEIGHT);
+        check("pixels checked", checked, (FRAMES - 1) * WIDTH * HEIGHT - 2, (FRAMES - 1) * WIDTH * HEIGHT);
         check("wrong pixels in frames 1 - 3", wrong[1] + wrong[2] + wrong[3], 0, 0);
         check("wrong pixels in frame 4 (the glitch: the rest of that frame is shifted, expected)", wrong[4] > 0, 1, 1);
-        check("wrong pixels in frames 5 - 7 (lined up again at the next frame)", wrong[5] + wrong[6] + wrong[7], 0, 0);
+        check("wrong pixels in frame 5 (a missed pixel: the rest of that frame is shifted, expected)", wrong[5] > 0, 1, 1);
+        check("wrong pixels in frames 6 - 7 (leftover entries thrown away below the picture: lined up again)", wrong[6] + wrong[7], 0, 0);
         $display("Keeping up:");
         check("underruns once running (frames 1 ..)", underruns - underruns_after_start, 0, 0);
         check("times the FIFO was written while full", overflows, 0, 0);

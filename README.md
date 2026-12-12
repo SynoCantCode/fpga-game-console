@@ -60,7 +60,8 @@ The GPU is tile based and split in two halves.
 - reflections of the surroundings (a sphere map) on rounded things
 - clipping (triangles that cross the edge of the view are cut, not dropped)
 - transparency (normal and additive)
-- about 30,000 triangles a frame at 60 fps
+- 32,768 triangles a frame at 60 fps, all on screen (measured on the board)
+- an SD card reader with an interrupt and a double buffer, so games load in the background
 
 ![Transparency: glass, water and a fading pane](docs/images/transparency.png)
 

@@ -1,22 +1,27 @@
 // device_hub_tb.v
-// fake cpu bus talks to 2 fake devices on an unrelated clock
-// random writes and reads, a read from an empty slot, back to back transfers
+// Test for device_hub.v: a pretend CPU bus (AHB, 50 MHz) talks to pretend devices on an unrelated 100-ish MHz clock.
+//   - random writes and reads to two devices (slots 1 and 3, 16 registers each), every read checked against what
+//     was written
+//   - a read from a slot with no device answers 0
+//   - transfers back to back: the next address is offered during the previous transfer's data phase (as the CPU does)
+//   - every write reaches its device exactly once
+// Run from hardware/cpu:   sh test/run_tests.sh
 
 `timescale 1ns/1ps
 module device_hub_tb;
     reg bus_clk = 0, dev_clk = 0;
     always #10 bus_clk = !bus_clk;              // 50 MHz
-    always #4.85 dev_clk = !dev_clk;            // about 103 MHz, unrelated to the bus clock on purpose
+    always #4.85 dev_clk = !dev_clk;            // ~103 MHz: deliberately unrelated to the bus clock
     reg bus_reset = 1, dev_reset = 1;
 
-    // cpu side
+    // the CPU's side
     reg hsel = 0, hwrite = 0;
     reg [31:0] haddr = 0, hwdata = 0;
     reg [1:0] htrans = 0;
     wire [31:0] hrdata;
     wire hready, hresp;
 
-    // device side
+    // the devices' side
     wire dev_write, dev_read;
     wire [3:0] dev_select;
     wire [15:0] dev_offset;
@@ -30,7 +35,18 @@ module device_hub_tb;
         .dev_select(dev_select), .dev_offset(dev_offset), .dev_wdata(dev_wdata), .dev_rdata(dev_rdata)
     );
 
-    // 2 fake devices with 16 registers each, they answer the clock after a read
+    // two pretend devices: 16 registers each, answering the clock after a read (like the GPU's registers)
+    // (2026-12-05) device 1 is a FAR one: it sits behind device_relay.v (one clock out, one clock back), and like the
+    // real devices it keeps its answer until its next read. Device 3 is beside the hub, as before.
+    wire far_write, far_read;
+    wire [15:0] far_offset;
+    wire [31:0] far_wdata, relay_rdata;
+    reg [31:0] far_rdata = 0;
+    device_relay relay (.clk(dev_clk), .reset(dev_reset),
+        .write(dev_write && dev_select == 4'd1), .read(dev_read && dev_select == 4'd1), .offset(dev_offset),
+        .wdata(dev_wdata), .rdata(relay_rdata),
+        .far_write(far_write), .far_read(far_read), .far_offset(far_offset), .far_wdata(far_wdata), .far_rdata(far_rdata));
+    always @(*) dev_rdata[1 * 32 +: 32] = relay_rdata;
     reg [31:0] regs1 [0:15];
     reg [31:0] regs3 [0:15];
     integer writes_seen = 0;
@@ -39,13 +55,14 @@ module device_hub_tb;
     always @(posedge dev_clk) begin
         if (dev_write) begin
             writes_seen = writes_seen + 1;
-            if (dev_select == 1) regs1[dev_offset[5:2]] <= dev_wdata;
             if (dev_select == 3) regs3[dev_offset[5:2]] <= dev_wdata;
         end
         if (dev_read) begin
-            dev_rdata[1 * 32 +: 32] <= (dev_select == 1) ? regs1[dev_offset[5:2]] : 32'd0;
             dev_rdata[3 * 32 +: 32] <= (dev_select == 3) ? regs3[dev_offset[5:2]] : 32'd0;
         end
+        // the far device, on its side of the relay
+        if (far_write) regs1[far_offset[5:2]] <= far_wdata;
+        if (far_read) far_rdata <= regs1[far_offset[5:2]];
     end
 
     // what the test thinks is in the registers
@@ -61,8 +78,8 @@ module device_hub_tb;
         end
     endtask
 
-    // the fake cpu
-    // wait for a bus clock edge where hready is 1
+    // ---- the pretend CPU (AHB master) ----
+    // wait for the bus clock's edge where hready = 1 (the end of a data phase / the taking of an address phase)
     task wait_ready;
         integer n;
         begin
@@ -75,37 +92,38 @@ module device_hub_tb;
         end
     endtask
 
-    // one transfer, address phase then data phase
+    // one transfer: address phase, then data phase. If next_* is given (pipelined), the next transfer's address
+    // phase is offered during this one's data phase.
     reg [31:0] got;
     task transfer(input write, input [31:0] addr, input [31:0] data);
         begin
             #1;
             hsel = 1; htrans = 2'b10; haddr = addr; hwrite = write;
-            wait_ready;                             // address phase taken
+            wait_ready;                             // the address phase is taken
             #1;
             hwdata = data;
             htrans = 2'b00; hsel = 0;               // nothing else offered
-            wait_ready;                             // data phase done
+            wait_ready;                             // the data phase completes
             got = hrdata;
         end
     endtask
 
-    // 2 transfers back to back, the second address goes out during the first data phase
+    // two transfers back to back: the second's address phase during the first's data phase
     reg [31:0] got_first;
     task two_transfers(input w1, input [31:0] a1, input [31:0] d1, input w2, input [31:0] a2, input [31:0] d2);
         begin
             #1;
             hsel = 1; htrans = 2'b10; haddr = a1; hwrite = w1;
-            wait_ready;                             // first address taken
+            wait_ready;                             // first address phase taken
             #1;
             hwdata = d1;
-            hsel = 1; htrans = 2'b10; haddr = a2; hwrite = w2;    // second address offered now
-            wait_ready;                             // first data done and second address taken
+            hsel = 1; htrans = 2'b10; haddr = a2; hwrite = w2;    // second address phase offered now
+            wait_ready;                             // first data phase done AND second address phase taken
             got_first = hrdata;
             #1;
             hwdata = d2;
             htrans = 2'b00; hsel = 0;
-            wait_ready;                             // second data done
+            wait_ready;                             // second data phase done
             got = hrdata;
         end
     endtask
@@ -117,7 +135,7 @@ module device_hub_tb;
         #95 bus_reset = 0; dev_reset = 0;
         repeat (3) @(posedge bus_clk);
 
-        // test 1 random writes and reads one at a time
+        // 1. random writes and reads, one at a time
         for (n = 0; n < 400; n = n + 1) begin
             slot = ($urandom % 2) ? 3 : 1;
             r = $urandom % 16;
@@ -139,7 +157,7 @@ module device_hub_tb;
         $display("400 single transfers (writes and reads, devices 1 and 3):");
         check("reads that came back wrong", wrong_reads, 0);
 
-        // test 2 a slot with no device
+        // 2. a slot with no device
         for (n = 0; n < 10; n = n + 1) begin
             transfer(0, 32'hE807_0000 | (n << 2), 0);
             if (got !== 32'd0) empty_wrong = empty_wrong + 1;
@@ -148,7 +166,7 @@ module device_hub_tb;
         $display("Reading a slot with no device:");
         check("answers that weren't 0", empty_wrong, 0);
 
-        // test 3 write then read the same register back to back
+        // 3. back to back: write then read the same register in the very next transfer
         wrong_reads = 0;
         for (n = 0; n < 100; n = n + 1) begin
             r = $urandom % 16;
@@ -159,6 +177,19 @@ module device_hub_tb;
             if (got !== value) wrong_reads = wrong_reads + 1;
         end
         $display("A write and a read of the same register back to back (the read's address offered during the write):");
+        check("reads that didn't see the write just before", wrong_reads, 0);
+
+        // 3b. the same through the relay (device 1): the write lands a clock later, the read must still see it
+        wrong_reads = 0;
+        for (n = 0; n < 100; n = n + 1) begin
+            r = $urandom % 16;
+            value = $urandom;
+            two_transfers(1, 32'hE801_0000 | (r << 2), value, 0, 32'hE801_0000 | (r << 2), 0);
+            model1[r] = value;
+            writes = writes + 1;  reads = reads + 1;
+            if (got !== value) wrong_reads = wrong_reads + 1;
+        end
+        $display("The same back to back with the FAR device (through device_relay):");
         check("reads that didn't see the write just before", wrong_reads, 0);
 
         repeat (10) @(posedge bus_clk);

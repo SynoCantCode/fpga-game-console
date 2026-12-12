@@ -1,7 +1,7 @@
-// lamp_facing_tb.v
-// test for how much a corner faces a lamp and the distance squared, checked against the reference model
-// the line stops at random
 `timescale 1ns/1ps
+// lamp_facing_tb.v (2026-11-14): how much a corner faces a lamp (and the distance squared) vs light_model.py's
+// lamp_facing_and_fade(), every corner exactly. The corners come from test/lighting/make_lamp_facing_vectors.py
+// (build/light/lamp_facing_vectors.hex). The line stops at random ("advance" = 0 on ~1 clock in 4).
 module lamp_facing_tb;
     reg clk = 0; always #5 clk = !clk;
     localparam MAX = 40000;
@@ -17,7 +17,6 @@ module lamp_facing_tb;
     integer fd, n = 0, sent = 0, got = 0, bad = 0, r, seed = 3, lit = 0;
     reg [15:0] a1, a2, a3, a10; reg [31:0] a4, a5, a6, a7, a8, a9; reg [55:0] a11;
     initial begin
-        // load the corners and the expected answers
         fd = $fopen("build/light/lamp_facing_vectors.hex", "r");
         while (!$feof(fd) && n < MAX) begin
             r = $fscanf(fd, "%h %h %h %h %h %h %h %h %h %h %h\n", a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
@@ -28,7 +27,6 @@ module lamp_facing_tb;
         end
         $fclose(fd);
         {nx, ny, nz, cx, cy, cz, lx, ly, lz} = 0;
-        // send one corner per moving clock and check each answer
         while (got < n) begin
             @(negedge clk);
             advance = ($random(seed) & 3) != 0;
@@ -49,7 +47,7 @@ module lamp_facing_tb;
             end
         end
         $display("lamp_facing: %0d corners (%0d facing the lamp), %0d different from light_model.py: %s", n, lit, bad, bad == 0 ? "PASS" : "FAIL");
-        if (bad == 0) $display("PASSED: every check is right"); else $display("FAILED: %0d wrong", bad);
+        if (bad == 0) $display("PASSED: every check is right"); else $display("FAILED: %0d wrong", bad);   // (the gate counts this line)
         $finish;
     end
 endmodule

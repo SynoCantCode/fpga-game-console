@@ -1,21 +1,21 @@
-// hdmi_output.v
-// sends the three 10 bit codes out the hdmi port one bit at a time
-// uses gowins OSER10 serializer and ELVDS_OBUF wire pair output
+//hdmi_output.v
+//Sends the three 10-bit codes out of the HDMI port: each lane's 10 bits go out one at a time on its wire pair.
+//Uses two of Gowin's built-in chip parts: OSER10 (the serializer) and ELVDS_OBUF (the wire-pair output).
 
 module hdmi_output (
-    input wire pixel_clk,         // a new set of codes every tick
-    input wire serial_clk,        // 5x faster, the serializer sends 2 bits per tick of this
+    input wire pixel_clk,         //74.25 MHz: a new set of codes every tick
+    input wire serial_clk,        //371.25 MHz (5x faster): the serializer sends 2 bits per tick of this
     input wire reset,
-    input wire [9:0] blue_code,   // lane 0, also carries the syncs
-    input wire [9:0] green_code,  // lane 1
-    input wire [9:0] red_code,    // lane 2
-    output wire [2:0] data_p,     // the 3 color lanes, + wires
-    output wire [2:0] data_n,     // - wires
-    output wire clock_p,          // clock lane +
-    output wire clock_n           // clock lane -
+    input wire [9:0] blue_code,   //lane 0 (also carries the syncs)
+    input wire [9:0] green_code,  //lane 1
+    input wire [9:0] red_code,    //lane 2
+    output wire [2:0] data_p,     //the 3 color lanes: the + wire of each pair
+    output wire [2:0] data_n,     //...and the - wire
+    output wire clock_p,          //the clock lane: + wire
+    output wire clock_n           //...and - wire
 );
 
-// serialize each lane, 10 bits in and out one at a time, bit 0 first
+//Serialize each lane: 10 bits in at once, out one at a time (bit 0 first)
 wire [2:0] serial_bit;
 
 OSER10 serialize_blue (
@@ -39,12 +39,12 @@ OSER10 serialize_red (
     .Q(serial_bit[2])
 );
 
-// each lane out on its wire pair
+//Send each lane out on its wire pair (+ and - opposite)
 ELVDS_OBUF pair_blue  (.I(serial_bit[0]), .O(data_p[0]), .OB(data_n[0]));
 ELVDS_OBUF pair_green (.I(serial_bit[1]), .O(data_p[1]), .OB(data_n[1]));
 ELVDS_OBUF pair_red   (.I(serial_bit[2]), .O(data_p[2]), .OB(data_n[2]));
 
-// the clock lane is just the pixel clock on its own pair
+//The clock lane: the pixel clock itself, on its own wire pair (one wave per pixel)
 ELVDS_OBUF pair_clock (.I(pixel_clk), .O(clock_p), .OB(clock_n));
 
 endmodule

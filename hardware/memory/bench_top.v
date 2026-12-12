@@ -1,31 +1,34 @@
-// bench_top.v
-// ddr3 benchmark top for the real board
-// gowins ddr3 controller + memory_benchmark + the results over serial
+//bench_top.v
+//THE DDR3 BENCHMARK on the real board (2026-11-13): Gowin's DDR3 memory controller + memory_benchmark (16 timed access
+//patterns) + the results over the serial line. A copy of memory_test_top.v with the benchmark in the tester's place.
+//  crystal -> DDR3 PLL (400 MHz) -> memory controller (calibrates, gives us clk_100) <-> memory_benchmark
+//  memory_benchmark -> bench_report -> uart_tx -> the PC (COM11, 115,200 baud), and the LED: on = finished
+//Build: gw_sh hardware/memory/bench_build.tcl; read the results: python hardware/tools/bench_decode.py COM11
 
 module bench_top (
-    input wire clk_50,                 // 50 MHz crystal
-    output wire uart_tx,               // serial to the pc
-    output wire led,                   // on = finished, lit when the pin is 0
+    input wire clk_50,                 //the board's 50 MHz crystal
+    output wire uart_tx,               //the serial line to the PC
+    output wire led,                   //the board's LED: on = passed (it lights when the pin is 0)
 
-    // ddr3 pins
-    output wire [14:0] ddr_addr,       // row or column
-    output wire [2:0] ddr_bank,        // which bank
-    output wire ddr_cs,                // the 4 command wires
+    //the DDR3 chips' pins (the names match the pin file)
+    output wire [14:0] ddr_addr,       //row or column (they take turns on the same wires)
+    output wire [2:0] ddr_bank,        //which bank
+    output wire ddr_cs,                //the 4 command wires
     output wire ddr_ras,
     output wire ddr_cas,
     output wire ddr_we,
-    output wire ddr_ck,                // memory clock pair
+    output wire ddr_ck,                //the memory clock (a pair: + and -)
     output wire ddr_ck_n,
-    output wire ddr_cke,               // clock enable
-    output wire ddr_odt,               // on die termination
-    output wire ddr_reset_n,           // reset
-    output wire [3:0] ddr_dm,          // data mask, one per 8 data wires
-    inout wire [31:0] ddr_dq,          // 32 data wires
-    inout wire [3:0] ddr_dqs,          // data strobes, one pair per 8 data wires
+    output wire ddr_cke,               //clock enable
+    output wire ddr_odt,               //on-die termination (the chips' own wire-end resistors)
+    output wire ddr_reset_n,           //the chips' reset
+    output wire [3:0] ddr_dm,          //data mask: one per 8 data wires
+    inout wire [31:0] ddr_dq,          //the 32 data wires (both directions)
+    inout wire [3:0] ddr_dqs,          //the data strobes: one pair per 8 data wires
     inout wire [3:0] ddr_dqs_n
 );
 
-// power on, hold the pll and memory controller in reset for a bit
+//Power-on: hold the PLL and the memory controller in reset for a moment after the design starts
 reg [7:0] power_on_count = 0;
 wire powered_up = (power_on_count == 8'd255);
 
@@ -34,7 +37,7 @@ always @(posedge clk_50) begin
         power_on_count <= power_on_count + 1;
 end
 
-// ddr3 clock from the crystal
+//The DDR3's clock: 400 MHz from the crystal (Gowin's PLL, from Sipeed's example)
 wire memory_clk, pll_lock, pll_stop;
 
 Gowin_PLL ddr_pll (
@@ -44,8 +47,8 @@ Gowin_PLL ddr_pll (
     .lock(pll_lock)
 );
 
-// gowins ddr3 memory controller
-wire clk_100;                   // everything on our side runs on this
+//Gowin's DDR3 memory controller
+wire clk_100;                   //its clk_out: everything on our side runs on this
 wire calibrated;
 wire cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, rd_data_valid;
 wire [2:0] cmd;
@@ -67,7 +70,7 @@ DDR3_Memory_Interface_Top memory_controller (
     .IO_ddr_dq(ddr_dq), .IO_ddr_dqs(ddr_dqs), .IO_ddr_dqs_n(ddr_dqs_n)
 );
 
-// reset for our side, on clk_100
+//Reset for our side, in step with clk_100: held until power-up, let go on a clock tick
 reg [1:0] reset_delay = 2'b11;
 
 always @(posedge clk_100)
@@ -75,7 +78,7 @@ always @(posedge clk_100)
 
 wire reset = reset_delay[1];
 
-// the benchmark
+//The benchmark
 wire done;
 wire [32*16-1:0] results;
 
@@ -88,7 +91,7 @@ memory_benchmark bench (
     .done(done), .results(results)
 );
 
-// results to the pc over serial
+//The result, to the PC over the serial line
 wire uart_send, uart_busy;
 wire [7:0] uart_byte;
 
@@ -101,7 +104,7 @@ uart_tx serial (
     .clk(clk_100), .rst(reset), .send(uart_send), .byte_to_send(uart_byte), .busy(uart_busy), .tx(uart_tx)
 );
 
-// led on once all 16 tests have run
+//The LED: on (pin at 0) once all 16 tests have run
 assign led = !done;
 
 endmodule

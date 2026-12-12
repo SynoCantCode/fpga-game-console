@@ -1,16 +1,21 @@
 // display_top_tb.v
-// whole display tested end to end by only looking at the hdmi wires
-// a fake tv reads the bits, finds the words, decodes them and rebuilds a frame
-// then checks the frame shape, every pixel color, and that each - wire is the opposite of its + wire
+// The whole display controller, tested end to end: only the 8 HDMI wires are looked at, the way a TV sees them.
+// A "fake TV" reads every bit off the wires, finds where each 10-bit word starts, decodes the words back into
+// syncs and colors, and rebuilds a whole frame. Then it checks:
+//   1. the frame is 720 rows of 1280 visible pixels, with one vsync per frame and one hsync per row,
+//   2. every single pixel is the color test_picture.v should give (8 bars, red border),
+//   3. the - wire of every pair is always the opposite of the + wire.
+// Uses Gowin's stand-ins for OSER10 / ELVDS_OBUF and fake_display_pll.v for the clocks.
+// Run it with run_tests.sh in this folder (takes a minute or two: it simulates about 2 frames).
 `timescale 1ns / 1ps
 
 module display_top_tb;
 
-    GSR GSR (.GSRI(1'b1));   // gowins global reset, the sim models need it (1 = not resetting)
+    GSR GSR (.GSRI(1'b1));   // Gowin's global reset, expected by the stand-ins (1 = not resetting)
 
-    // the design as it goes on the board
+    // ---- The design, exactly as it goes on the board ----
     reg clk_50 = 0;
-    always #10 clk_50 = ~clk_50;   // board crystal (the fake pll ignores it)
+    always #10 clk_50 = ~clk_50;   // the board's crystal (the fake PLL ignores it, but it's connected)
 
     wire [2:0] tmds_data_p, tmds_data_n;
     wire tmds_clock_p, tmds_clock_n;
@@ -21,8 +26,8 @@ module display_top_tb;
         .tmds_clock_p(tmds_clock_p), .tmds_clock_n(tmds_clock_n)
     );
 
-    // what the picture should be, same rule as test_picture.v
-    // the 2nd frame after reset is checked so the moving box has moved once
+    // ---- What the picture should be (the same rule as test_picture.v, written again for checking) ----
+    // The frame checked is the 2nd one after reset (frame 1), so the moving box has moved once: box_x = 8
     localparam CHECKED_BOX_X = 8;
 
     function [23:0] expected_color(input integer px, input integer py);
@@ -40,11 +45,11 @@ module display_top_tb;
             endcase
             if (!(px == 0 || px == 1279 || py == 0 || py == 719) &&
                 px >= CHECKED_BOX_X && px < CHECKED_BOX_X + 80 && py >= 320 && py < 400)
-                expected_color = ~expected_color;   // moving box flips the color
+                expected_color = ~expected_color;   // the moving box: colour flipped
         end
     endfunction
 
-    // tv decoder, one 10 bit code back to 8 bits
+    // ---- The TV's decoder: one 10-bit color code back into 8 bits ----
     function [7:0] decode(input [9:0] code);
         reg [7:0] d;
         integer k;
@@ -63,28 +68,29 @@ module display_top_tb;
         is_control = (code == CONTROL_00) || (code == CONTROL_01) || (code == CONTROL_10) || (code == CONTROL_11);
     endfunction
 
-    // fake tv part 1 read one bit per lane in the middle of each bit
-    reg [9:0] window [0:2];        // last 10 bits of each lane, oldest at bit 0
+    // ---- The fake TV, step 1: read one bit per lane in the middle of every bit slot ----
+    reg [9:0] window [0:2];        // the last 10 bits of each lane, oldest at the bottom (bit 0)
     integer pair_mismatches = 0;
     integer lane;
 
-    // part 2 find where words start, its wherever lane 0 keeps showing control codes
+    // ---- Step 2: find where words start. A word boundary is wherever lane 0 keeps showing control codes ----
     integer bit_count = 0;          // bits read so far
-    integer phase = -1;             // which of the 10 bit positions words start at, -1 = not found yet
-    integer control_streak [0:9];   // control codes in a row seen at each position
+    integer phase = -1;             // which of the 10 bit positions words start at (-1 = not found yet)
+    integer control_streak [0:9];   // per position: how many control codes in a row lane 0 has shown there
     integer i;
     initial for (i = 0; i < 10; i = i + 1) control_streak[i] = 0;
 
-    // part 3 rebuild the frame from the words
+    // ---- Step 3: rebuild the frame from the words ----
     reg was_vsync = 0, was_hsync = 0, was_visible = 0;
-    integer frames_seen = 0;        // vsync pulses seen
-    integer row = -1, column = 0;   // spot in the frame being rebuilt, row -1 = before the first visible row
+    integer frames_seen = 0;        // vsync pulses seen (frame 1 is checked: the one after the first vsync)
+    integer row = -1, column = 0;   // position inside the frame being rebuilt (row -1 = before the first visible row)
     integer visible_rows = 0, hsyncs = 0, vsyncs = 0, short_rows = 0, wrong_pixels = 0, checked_pixels = 0;
     reg [9:0] word0, word1, word2;
     reg [23:0] got, want;
 
+
     always @(display.serial_clk) begin
-        #0.6734;   // middle of the bit
+        #0.6734;   // the middle of the bit
         for (lane = 0; lane < 3; lane = lane + 1) begin
             window[lane] = {tmds_data_p[lane], window[lane][9:1]};
             if (tmds_data_n[lane] !== ~tmds_data_p[lane]) pair_mismatches = pair_mismatches + 1;
@@ -92,7 +98,7 @@ module display_top_tb;
         bit_count = bit_count + 1;
 
         if (phase < 0) begin
-            // still looking, 60 control codes in a row at one position = found
+            // Still looking for the word boundary: 60 control codes in a row at the same position = found
             if (is_control(window[0])) control_streak[bit_count % 10] = control_streak[bit_count % 10] + 1;
             else                       control_streak[bit_count % 10] = 0;
             if (control_streak[bit_count % 10] >= 60) phase = bit_count % 10;
@@ -109,14 +115,14 @@ module display_top_tb;
             vs = (word0 == CONTROL_10) || (word0 == CONTROL_11);
             hs = (word0 == CONTROL_01) || (word0 == CONTROL_11);
 
-            if (vs && !was_vsync) begin   // new frame
+            if (vs && !was_vsync) begin   // a new frame starts
                 frames_seen = frames_seen + 1;
                 row = -1;
                 if (frames_seen == 2) vsyncs = vsyncs + 1;
             end
             if (hs && !was_hsync && frames_seen == 1) hsyncs = hsyncs + 1;
 
-            if (vis && !was_visible) begin   // new visible row
+            if (vis && !was_visible) begin   // a visible row starts
                 row = row + 1;
                 column = 0;
                 if (frames_seen == 1) visible_rows = visible_rows + 1;
@@ -124,7 +130,7 @@ module display_top_tb;
             if (!vis && was_visible && frames_seen == 1 && column != 1280) short_rows = short_rows + 1;
 
             if (vis && frames_seen == 1) begin
-                got = {decode(word2), decode(word1), decode(word0)};   // red green blue
+                got = {decode(word2), decode(word1), decode(word0)};   // red, green, blue
                 want = expected_color(column, row);
                 if (got !== want) begin
                     if (wrong_pixels < 5) $display("        wrong pixel at x %0d, y %0d: got %h, expected %h", column, row, got, want);
@@ -138,7 +144,7 @@ module display_top_tb;
         end
     endtask
 
-    // check helper
+    // ---- Reporting helper ----
     integer failures = 0;
 
     task check(input string what, input integer got_value, input integer expected);
@@ -150,13 +156,13 @@ module display_top_tb;
         end
     endtask
 
-    // the test, runs until one whole frame has been seen
+    // ---- The test itself: run until frame 1 has been fully seen ----
     initial begin
         $display("display_top test: the whole display, read off the HDMI wires (about 2 frames, takes a while)");
 
         fork
             begin wait (frames_seen == 2); end
-            begin #40_000_000; end   // give up after 40 ms of sim time
+            begin #40_000_000; end   // give up after 40 ms of simulated time (2.4 frames)
         join_any
 
         $display("Finding the words:");

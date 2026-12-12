@@ -1,6 +1,10 @@
-// request_buffer_tb.v
-// the 2 place request buffer on its own with random requests in and random takers
-// a reference queue says what the buffer must hold, checked every tick, plus a reset in the middle
+// request_buffer_tb.v: the 2-place request buffer on its own (2026-11-13).
+// Random requests in (in_valid about 2 ticks in 3), random takers (out_ready about 1 in 2, with stretches of always /
+// never), 20,000 ticks. A reference queue in the testbench says what the buffer must hold. Checked EVERY tick:
+//   - out_valid = "the buffer holds a request", in_ready = "the buffer has room" (exactly: these are what the
+//     arbiter and the clients decide from)
+//   - out_data = the oldest request held; requests come out in order, none lost, none twice
+//   - a reset in the middle empties it
 `timescale 1ns/1ps
 module request_buffer_tb;
 
@@ -21,7 +25,7 @@ request_buffer #(.WIDTH(16)) dut (
     .out_valid(out_valid), .out_data(out_data), .out_ready(out_ready)
 );
 
-// the reference, what the buffer must hold, oldest first
+//The reference: what the buffer must hold, oldest first
 reg [15:0] model [0:1];
 integer held = 0;
 integer errors = 0, pushes = 0, pops = 0, full_ticks = 0, empty_ticks = 0, both_ticks = 0;
@@ -36,20 +40,20 @@ task fail(input [8*60-1:0] what);
 endtask
 
 integer t, mode;
-reg push_now, pop_now;     // this ticks handshakes, taken before the clock edge so theres no race
+reg push_now, pop_now;     //this tick's handshakes, taken BEFORE the clock edge (no race with the buffer's update)
 initial begin
     repeat (3) @(posedge clk);
     #1 reset = 0;
     for (t = 0; t < 20000; t = t + 1) begin
-        // this ticks inputs
-        if (t % 500 == 0) mode = $urandom % 4;            // stretches 0 normal, 1 never take, 2 always take, 3 normal
+        //this tick's inputs (set just after the clock edge)
+        if (t % 500 == 0) mode = $urandom % 4;            //stretches: 0 normal, 1 never take, 2 always take, 3 normal
         in_valid = ($urandom % 3 != 0);
         in_data = next_value;
         out_ready = (mode == 1) ? 0 : (mode == 2) ? 1 : ($urandom % 2);
-        if (t == 12345) reset = 1;                         // a reset in the middle
+        if (t == 12345) reset = 1;                         //a reset in the middle
         if (t == 12347) reset = 0;
         #3;
-        // what the buffer shows must match the reference
+        //what the buffer shows must match the reference (outside reset)
         if (!reset) begin
             if (out_valid !== (held != 0)) fail("out_valid is not (holds a request)");
             if (in_ready !== (held != 2)) fail("in_ready is not (has room)");
@@ -60,7 +64,7 @@ initial begin
         push_now = in_valid && in_ready;
         pop_now = out_valid && out_ready;
         @(posedge clk);
-        // the reference moves as the handshakes say
+        //the reference moves exactly as the handshakes say
         if (reset) held = 0;
         else begin
             if (push_now && pop_now) both_ticks = both_ticks + 1;

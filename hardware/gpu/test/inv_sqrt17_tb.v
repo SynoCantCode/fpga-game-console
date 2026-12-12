@@ -1,7 +1,7 @@
-// inv_sqrt17_tb.v
-// test for the 17 bit inverse square root, every number checked against the reference model
-// the line stops at random to check nothing moves or gets lost while it waits
 `timescale 1ns/1ps
+// inv_sqrt17_tb.v (2026-11-15): the 17-bit inverse square root vs light_model.py inv_sqrt_v3, every number exactly
+// The numbers come from test/lighting/make_inv_sqrt_vectors.py (build/light/inv_sqrt17_vectors.hex). The line stops
+// at random ("advance" = 0 on ~1 clock in 4), to check that nothing moves or gets lost while it waits.
 module inv_sqrt17_tb;
     reg clk = 0; always #5 clk = !clk;
     localparam MAX = 40000;
@@ -14,7 +14,6 @@ module inv_sqrt17_tb;
     integer fd, n = 0, sent = 0, got = 0, bad = 0, r, seed = 5;
     reg [35:0] a; reg [31:0] b; reg [7:0] c;
     initial begin
-        // load the numbers and the expected answers
         fd = $fopen("build/light/inv_sqrt17_vectors.hex", "r");
         while (!$feof(fd) && n < MAX) begin
             r = $fscanf(fd, "%h %h %h\n", a, b, c);
@@ -22,7 +21,6 @@ module inv_sqrt17_tb;
         end
         $fclose(fd);
         v = 1;
-        // send one number per moving clock and check each answer
         while (got < n) begin
             @(negedge clk);
             advance = ($random(seed) & 3) != 0;
@@ -40,7 +38,7 @@ module inv_sqrt17_tb;
             end
         end
         $display("inv_sqrt17: %0d numbers, %0d different from light_model.py: %s", n, bad, bad == 0 ? "PASS" : "FAIL");
-        if (bad == 0) $display("PASSED: every check is right"); else $display("FAILED: %0d wrong", bad);
+        if (bad == 0) $display("PASSED: every check is right"); else $display("FAILED: %0d wrong", bad);   // (the gate counts this line)
         $finish;
     end
 endmodule

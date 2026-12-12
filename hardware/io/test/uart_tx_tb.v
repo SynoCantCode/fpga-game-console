@@ -1,6 +1,11 @@
-// uart_tx_tb.v
-// sends H then i back to back and a fake pc reads the wire and decodes them
-// checks the wire rests at 1, busy timing, the frame format, and that a send while busy is ignored
+// (Reused from the old FPGA computer, hw/io/tests/uart_tx_tb.v, unchanged except the run command below.)
+// PASS/FAIL test for hw/io/uart_tx.v
+// Run from the project folder:
+//   sh hardware/io/test/run_tests.sh
+// Uses CLOCKS_PER_BIT = 4 instead of 234 so the test is short (same logic, just faster).
+// Sends 'H' then 'i' back to back, and a pretend PC on the other end reads the wire and decodes them.
+// Checks: the wire rests at 1, busy goes on and off at the right times, a byte takes exactly 10 bits,
+// each frame is start 0, the 8 bits lowest first, stop 1, and a send while busy is ignored.
 
 module uart_tx_tb;
 
@@ -31,9 +36,10 @@ module uart_tx_tb;
         end
     endtask
 
-    // automatic so the sender and the fake pc can call these at the same time
+    // "automatic" = every call gets its own copy of the task's variables. Needed because the sender and the
+    // pretend PC (the fork below) call these at the same time, and would otherwise share one counter.
 
-    // wait some ticks
+    // wait some ticks (each one lands just after the clock edge, when everything has settled)
     task automatic ticks(input integer count);
         integer k;
         begin
@@ -43,7 +49,7 @@ module uart_tx_tb;
         end
     endtask
 
-    // fake pc, wait for the start bit then read each bit in its middle
+    // the pretend PC: wait for the start bit, then read each bit in its middle, like a real receiver
     task automatic receive_byte(output [7:0] got);
         integer b;
         begin
@@ -52,14 +58,14 @@ module uart_tx_tb;
             expect(tx, 1'b0, "start bit is 0");
             for (b = 0; b < 8; b = b + 1) begin
                 ticks(CLOCKS_PER_BIT);
-                got[b] = tx;              // lowest bit first
+                got[b] = tx;              // lowest bit comes first
             end
             ticks(CLOCKS_PER_BIT);
             expect(tx, 1'b1, "stop bit is 1");
         end
     endtask
 
-    // send one byte then wait until the transmitter is free
+    // the sender: send one byte, then wait until the transmitter is free again
     task automatic send_byte(input [7:0] value);
         begin
             byte_to_send = value;
@@ -82,14 +88,14 @@ module uart_tx_tb;
         fork
             // sender side
             begin
-                send_byte(8'h48);   // H
+                send_byte(8'h48);   // 'H'
 
-                // count the ticks until busy turns off
+                // count how many ticks pass until busy turns off: should be 10 bits x CLOCKS_PER_BIT
                 busy_ticks = 0;
                 while (busy) begin
-                    // halfway through try to send another byte, it must be ignored
+                    // halfway through, try to send another byte: it must be ignored
                     if (busy_ticks == 12) begin
-                        byte_to_send = 8'h58;   // X
+                        byte_to_send = 8'h58;   // 'X'
                         send = 1;
                     end else begin
                         send = 0;
@@ -101,9 +107,9 @@ module uart_tx_tb;
                 expect(busy_ticks, 10 * CLOCKS_PER_BIT, "one byte takes 10 bits of time");
                 expect(tx, 1'b1, "wire back at 1 after the byte");
 
-                send_byte(8'h69);   // i, back to back
+                send_byte(8'h69);   // 'i', right away, back to back
             end
-            // fake pc side
+            // pretend PC side
             begin
                 receive_byte(received); received_bytes[0] = received;
                 receive_byte(received); received_bytes[1] = received;
@@ -113,7 +119,7 @@ module uart_tx_tb;
         expect(received_bytes[0], 8'h48, "first byte 'H'");
         expect(received_bytes[1], 8'h69, "second byte 'i'");
 
-        // after the last byte the wire rests at 1, not busy, nothing else comes out
+        // after the last byte: rests at 1, not busy, and nothing else comes out ('X' was ignored)
         ticks(CLOCKS_PER_BIT);
         expect(busy, 1'b0, "not busy at the end");
         for (i = 0; i < 50; i = i + 1) begin

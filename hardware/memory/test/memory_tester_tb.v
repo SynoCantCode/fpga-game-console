@@ -1,17 +1,20 @@
 // memory_tester_tb.v
-// memory tester against the fake memory controller
-// run 1 a perfect memory must give 0 errors, run 2 a memory with one flipped bit must give exactly 1 bad block
+// Test for memory_tester.v, against fake_memory_controller.v (the real Gowin one is encrypted).
+// Two runs:
+//   1. a perfect memory: the tester must finish with 0 errors, follow the handshake, and write + read every block once;
+//   2. a faulty memory (one bit flipped in one block): the tester must report exactly 1 bad block.
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module memory_tester_tb;
 
-    localparam BLOCKS = 1000;   // small test area so it simulates quick
+    localparam BLOCKS = 1000;   // a small test area, so it simulates quickly (the board will test far more)
 
     reg clk = 0;
-    always #5 clk = ~clk;       // 100 MHz
+    always #5 clk = ~clk;       // 100 MHz, like the memory controller's clk_out
     reg reset = 1;
 
-    // run 1 a perfect memory
+    // ---- Run 1: a perfect memory ----
     wire calibrated_1, cmd_ready_1, cmd_en_1, wr_data_rdy_1, wr_data_en_1, wr_data_end_1, rd_data_valid_1, done_1;
     wire [2:0] cmd_1;  wire [28:0] addr_1;  wire [255:0] wr_data_1, rd_data_1;  wire [31:0] wr_data_mask_1, errors_1;
 
@@ -27,7 +30,7 @@ module memory_tester_tb;
         .done(done_1), .errors(errors_1)
     );
 
-    // run 2 a faulty memory, block 123 gets one flipped bit
+    // ---- Run 2: a faulty memory (block 123 gets one flipped bit) ----
     wire calibrated_2, cmd_ready_2, cmd_en_2, wr_data_rdy_2, wr_data_en_2, wr_data_end_2, rd_data_valid_2, done_2;
     wire [2:0] cmd_2;  wire [28:0] addr_2;  wire [255:0] wr_data_2, rd_data_2;  wire [31:0] wr_data_mask_2, errors_2;
 
@@ -43,7 +46,7 @@ module memory_tester_tb;
         .done(done_2), .errors(errors_2)
     );
 
-    // check helper
+    // ---- Reporting helper ----
     integer failures = 0;
 
     task check(input string what, input integer got, input integer expected);
@@ -55,7 +58,7 @@ module memory_tester_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     initial begin
         $display("memory_tester test: %0d blocks, against a fake memory controller", BLOCKS);
         repeat (5) @(posedge clk);

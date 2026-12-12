@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
-// request_buffer_equiv_tb.v
-// new request buffer vs the old one, same random inputs, every output compared every tick
+// request_buffer_equiv_tb (2026-11-14): the request buffer with push from count[1] vs the one with push from not_full: the same random inputs, every
+// output and every register compared every tick
 module request_buffer_equiv_tb;
     reg clk = 0; always #5 clk = !clk;
     reg reset = 1, in_valid = 0, out_ready = 0; reg [15:0] in_data = 0;

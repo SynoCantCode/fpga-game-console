@@ -1,6 +1,8 @@
-// delay_ram_tb.v
-// test for delay_ram against a plain chain of registers fed the same random numbers
-// three lines of different lengths at once, the outputs must match on every tick
+// delay_ram_tb.v: delay_ram against the thing it replaces: registers in a row.
+// Three lines at once (DELAY 2, 18 and 32; setup's width and two others), each beside a plain chain of DELAY
+// registers fed the same random numbers. "advance" is 1 all the time at first, then random (a line that waits),
+// then held at 0 for a while. After the first DELAY advances (the memory holds nothing known before), the two
+// outputs must be the same on every tick.
 `timescale 1ns / 1ps
 module delay_ram_tb;
 
@@ -16,7 +18,6 @@ task check(input [8*60-1:0] what, input integer got_value, input integer expecte
     else begin $display("  FAIL  %0s: got %0d, expected %0d", what, got_value, expected); failures = failures + 1; end
 endtask
 
-// one delay_ram next to a register chain, compared once the memory has filled
 `define ONE_LINE(NAME, W, D) \
     wire [W-1:0] NAME``_out; \
     delay_ram #(.WIDTH(W), .DELAY(D)) NAME (.clk(clk), .advance(advance), .in(in[W-1:0]), .out(NAME``_out)); \
@@ -41,8 +42,8 @@ initial begin
         @(negedge clk);
         in = {$urandom, $urandom, $urandom, $urandom, $urandom, $urandom, $urandom, $urandom, $urandom,
               $urandom, $urandom, $urandom, $urandom, $urandom, $urandom, $urandom, $urandom};
-        if (n < 2000) advance = 1;                       // never waits
-        else if (n < 6000) advance = $urandom % 2;       // waits at random
+        if (n < 2000) advance = 1;                       // a line that never waits
+        else if (n < 6000) advance = $urandom % 2;       // a line that waits at random
         else if (n < 6100) advance = 0;                  // held still
         else advance = ($urandom % 8) != 0;
     end

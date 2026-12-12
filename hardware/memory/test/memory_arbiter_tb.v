@@ -1,20 +1,29 @@
 // memory_arbiter_tb.v
-// arbiter test with the fake memory controller and one fake client per port
-// the display reads now and then, gpu cpu and dma ask nonstop, port 0 never asks
-// checks the display always goes first, the free turns are split 6 3 1, nobody starves, and every read gets the right data back
+// Test for memory_arbiter.v, with a fake memory controller (fake_memory_controller.v) and one fake client per port:
+//   port 1 "display": reads now and then (one read every DISPLAY_EVERY ticks), like a display filling its FIFO
+//   port 2 "GPU", port 3 "CPU", port 4 "DMA": hungry, they ask nonstop (each: write a block, read it back, next block)
+//   port 0 "refresh": never asks (Gowin's memory controller refreshes by itself)
+// Checks:
+//   1. strict priority: nobody else is ever granted while the display is asking (it only waits while the memory
+//      controller itself is busy: in the real one, e.g. during a refresh)
+//   2. the free turns (the ones the display doesn't take) are split 6 : 3 : 1 between GPU, CPU and DMA
+//   3. nobody starves (the longest anyone waits is bounded)
+//   4. every read answer reaches the client that asked, with the right data
+//   5. the arbiter follows the memory controller's handshake
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module memory_arbiter_tb;
 
     localparam PORTS = 5;
-    localparam DISPLAY_EVERY = 16;      // the display asks for one burst every 16 ticks
+    localparam DISPLAY_EVERY = 16;      // the display asks for one burst every 16 ticks (under 10% of the turns)
     localparam MEASURED_TURNS = 20000;
 
     reg clk = 0;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // the arbiter and the fake memory controller
+    // ---- The arbiter and the fake memory controller ----
     reg [PORTS-1:0] req = 0;
     reg [PORTS*3-1:0] port_cmd = 0;
     reg [PORTS*29-1:0] port_addr = 0;
@@ -44,7 +53,7 @@ module memory_arbiter_tb;
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data)
     );
 
-    // what each client writes, a value that says whose block it is and which lap
+    // ---- What each client writes: a value that says whose block it is and which lap (so a mix-up shows) ----
     function [255:0] pattern(input integer port, input integer block, input integer lap);
         pattern = {8{port[7:0], lap[7:0], block[15:0]}};
     endfunction
@@ -57,8 +66,8 @@ module memory_arbiter_tb;
         end
     endfunction
 
-    // the clients
-    integer step [0:PORTS-1];          // even = write next, odd = read next
+    // ---- The clients ----
+    integer step [0:PORTS-1];          // GPU/CPU/DMA: even = write next, odd = read next
     integer block_of [0:PORTS-1];
     integer lap_of [0:PORTS-1];
     integer wait_ticks [0:PORTS-1];    // how long the current request has been waiting
@@ -67,12 +76,12 @@ module memory_arbiter_tb;
     integer display_timer = 0;
     integer p, i;
     reg measuring = 0;
-    reg stopped = 0;     // 1 = test is over, nobody asks anymore
-    reg gpu_idle = 0;    // gpu has nothing to do and stops asking
+    reg stopped = 0;     // 1 = the test is over: nobody asks any more
+    reg gpu_idle = 0;    // phase 2: the GPU has nothing to do (stops asking)
     integer phase2_turns [0:PORTS-1];
     initial for (p = 0; p < PORTS; p = p + 1) phase2_turns[p] = 0;
 
-    // expected read answers per client in order
+    // expected read answers, per client, in order
     reg [255:0] expected [0:PORTS-1][0:127];
     integer expect_in [0:PORTS-1];
     integer expect_out [0:PORTS-1];
@@ -100,18 +109,19 @@ module memory_arbiter_tb;
     reg [PORTS*3-1:0] seen_cmd;
 
     always @(posedge clk) if (!reset && calibrated) begin
-        // note what happened on this edge then change the requests just after it so theres no race
+        // 0. note what happened on this edge, then change the requests just AFTER it (#1): changing them exactly on
+        //    the edge would race with the arbiter and the memory controller reading them on that same edge
         seen_grant = grant; seen_valid = rd_valid; seen_data = rd_data; seen_cmd = port_cmd;
         #1;
-        // grants and answers
+        // 1. grants and answers
         for (p = 1; p < PORTS; p = p + 1) begin
             if (seen_grant[p]) begin
                 if (measuring) grants[p] = grants[p] + 1;
-                if (seen_cmd[p*3 +: 3] == 3'b001) begin    // a read, remember what it should bring back
+                if (seen_cmd[p*3 +: 3] == 3'b001) begin    // a read: remember what it should bring back
                     expected[p][expect_in[p] % 128] = (p == 1) ? 256'd0 : pattern(p, block_of[p], lap_of[p]);
                     expect_in[p] = expect_in[p] + 1;
                 end
-                if (p != 1) begin                           // hungry clients go to the next step right away
+                if (p != 1) begin                           // hungry clients: next step right away
                     if (step[p][0]) begin
                         block_of[p] = (block_of[p] + 1) % 256;
                         if (block_of[p] == 0) lap_of[p] = lap_of[p] + 1;
@@ -119,7 +129,7 @@ module memory_arbiter_tb;
                     step[p] = step[p] + 1;
                     if (!stopped && !(p == 2 && gpu_idle)) set_request(p); else req[p] = 0;
                 end else begin
-                    req[1] = 0;                              // the display waits for its next moment
+                    req[1] = 0;                              // the display: wait for its next moment
                 end
                 if (wait_ticks[p] > longest_wait[p] && measuring) longest_wait[p] = wait_ticks[p];
                 wait_ticks[p] = 0;
@@ -135,7 +145,7 @@ module memory_arbiter_tb;
                 expect_out[p] = expect_out[p] + 1;
             end
         end
-        // the display asks again every DISPLAY_EVERY ticks
+        // 2. the display asks again every DISPLAY_EVERY ticks
         display_timer = display_timer + 1;
         if (display_timer == DISPLAY_EVERY) begin
             display_timer = 0;
@@ -143,15 +153,15 @@ module memory_arbiter_tb;
         end
     end
 
-    // nobody else may be granted while the display is asking
+    // strict priority: if anyone is granted while the display is asking (and its read could go), that's a bug
     integer display_passed_over = 0;
     always @(posedge clk) if (req[1] && grant != 0 && !grant[1] && !arbiter.asked_full) display_passed_over = display_passed_over + 1;
 
-    // answers or grants for more than one port at once would be a bug
+    // answers and grants for more than one port at once would be a bug
     integer double_grants = 0;
     always @(posedge clk) if ((grant & (grant - 1)) != 0 || (rd_valid & (rd_valid - 1)) != 0) double_grants = double_grants + 1;
 
-    // check helper
+    // ---- Reporting helper ----
     integer failures = 0;
 
     task check(input string what, input integer got, input integer low, input integer high);
@@ -163,9 +173,9 @@ module memory_arbiter_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     integer turns_measured, free_turns, budget_total;
-    integer budget_turns [0:PORTS-1];   // turns a port spent from its budget, not leftovers
+    integer budget_turns [0:PORTS-1];   // turns a port spent from its budget (not leftovers)
     initial for (p = 0; p < PORTS; p = p + 1) budget_turns[p] = 0;
     always @(posedge clk) if (gpu_idle && !stopped) for (i = 3; i < PORTS; i = i + 1)
         if (grant[i]) phase2_turns[i] = phase2_turns[i] + 1;
@@ -178,7 +188,7 @@ module memory_arbiter_tb;
         reset = 0;
         wait (calibrated);
         @(negedge clk);
-        for (p = 2; p < PORTS; p = p + 1) set_request(p);   // hungry clients start asking
+        for (p = 2; p < PORTS; p = p + 1) set_request(p);   // the hungry clients start asking
 
         repeat (3000) @(posedge clk);                        // settle in
         measuring = 1;
@@ -189,15 +199,15 @@ module memory_arbiter_tb;
         end
         measuring = 0;
 
-        // phase 2 the gpu is idle, its share should go to cpu and dma keeping their 3 to 1
+        // Phase 2: the GPU has nothing to do. Its share should be split between the CPU and DMA, keeping their 3 : 1
         @(negedge clk);
         gpu_idle = 1;
-        repeat (500) @(posedge clk);                         // let the gpus last request finish
+        repeat (500) @(posedge clk);                         // let the GPU's last request finish
         for (p = 3; p < PORTS; p = p + 1) phase2_turns[p] = 0;
         repeat (20000) @(posedge clk);
         @(negedge clk);
         stopped = 1;
-        req = 0;                                             // everyone stops asking
+        req = 0;                                             // everyone stops asking (between edges, so no grant is half-seen)
         repeat (200) @(posedge clk);                         // let the last answers come back
 
         $display("Share of all %0d turns (percent):", MEASURED_TURNS);

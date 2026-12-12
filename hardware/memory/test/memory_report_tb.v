@@ -1,6 +1,10 @@
 // memory_report_tb.v
-// memory report + uart sender, a fake pc reads the serial wire and collects the text
-// run 1 has 0 errors and must say ok, run 2 has 42 errors and must say fail with the count
+// Test for memory_report.v together with the UART sender (hardware/io/uart_tx.v).
+// A pretend PC reads the serial wire bit by bit (like a real receiver) and collects the text. Two runs:
+//   1. errors = 0  -> the wire must say "MEMORY OK" + CR LF, twice (it repeats)
+//   2. errors = 42 -> the wire must say "MEMORY FAIL 0000002A" + CR LF
+// Uses short timings (4 ticks per bit, 200 ticks between messages) so it simulates quickly: same logic, just faster.
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module memory_report_tb;
@@ -12,7 +16,7 @@ module memory_report_tb;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // run 1 passed
+    // ---- Run 1: passed ----
     wire send_1, busy_1, tx_1;  wire [7:0] byte_1;
     memory_report #(.TICKS_BETWEEN(TICKS_BETWEEN)) report_1 (
         .clk(clk), .reset(reset), .done(1'b1), .errors(32'd0),
@@ -22,7 +26,7 @@ module memory_report_tb;
         .clk(clk), .rst(reset), .send(send_1), .byte_to_send(byte_1), .busy(busy_1), .tx(tx_1)
     );
 
-    // run 2 42 bad blocks
+    // ---- Run 2: 42 bad blocks ----
     wire send_2, busy_2, tx_2;  wire [7:0] byte_2;
     memory_report #(.TICKS_BETWEEN(TICKS_BETWEEN)) report_2 (
         .clk(clk), .reset(reset), .done(1'b1), .errors(32'd42),
@@ -32,7 +36,7 @@ module memory_report_tb;
         .clk(clk), .rst(reset), .send(send_2), .byte_to_send(byte_2), .busy(busy_2), .tx(tx_2)
     );
 
-    // fake pc, one receiver per wire collecting text
+    // ---- The pretend PC: one receiver per wire, collecting text ----
     reg [8*64-1:0] text_1 = 0, text_2 = 0;   // what each wire said, newest character at the bottom
     integer length_1 = 0, length_2 = 0, framing_errors = 0;
 
@@ -41,7 +45,7 @@ module memory_report_tb;
         integer b;
         begin
             forever begin
-                // wait for the start bit
+                // wait for the start bit's drop
                 if (which == 1) wait (tx_1 === 1'b0); else wait (tx_2 === 1'b0);
                 repeat (CLOCKS_PER_BIT / 2) @(posedge clk);          // to the middle of the start bit
                 for (b = 0; b < 8; b = b + 1) begin
@@ -59,7 +63,7 @@ module memory_report_tb;
     initial receive_into(1);
     initial receive_into(2);
 
-    // check helpers
+    // ---- Reporting helpers ----
     integer failures = 0;
 
     task check(input string what, input integer got, input integer expected);
@@ -73,7 +77,7 @@ module memory_report_tb;
 
     task check_text(input string what, input [8*64-1:0] got, input integer got_length,
                     input [8*64-1:0] expected, input integer expected_length);
-        // both are right aligned so equal lengths + equal values = same text
+        // (both are right-aligned, with zeros above the text, so equal lengths + equal values = the same text)
         if (got_length == expected_length && got == expected) begin
             $display("  ok    %0s", what);
         end else begin
@@ -82,13 +86,13 @@ module memory_report_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     initial begin
         $display("memory_report test (with uart_tx): decoding the serial wire");
         repeat (5) @(posedge clk);
         reset = 0;
 
-        // long enough for 2 ok messages
+        // long enough for 2 OK messages (and the FAIL message once, plus part of its second time)
         repeat (2 * (TICKS_BETWEEN + 11 * 10 * CLOCKS_PER_BIT) + 50) @(posedge clk);
 
         $display("errors = 0:");

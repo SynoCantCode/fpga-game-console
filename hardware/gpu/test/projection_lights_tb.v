@@ -1,7 +1,11 @@
 // projection_lights_tb.v
-// test for lighting inside projection
-// a random stream of matrix, sun lights and triangles while setup takes triangles at random moments
-// every triangles colours must match the reference model for the matrix and lights it went in with
+// Test for LIGHTING inside projection (2026-11-13): a random stream of MATRIX (with a normal scale), SUN LIGHTS and
+// TRIANGLE records (lit and unlit, random normals), handed over as the command processor does (one at a time, each
+// held until projection takes it), while setup takes triangles at random moments (so the line stops and starts).
+// Every triangle's 3 colours must come out exactly as test/lighting/light_model.py says, with the matrix and lights
+// that were in force when the triangle went in: a SUN LIGHTS must not reach corners already in the light unit, and a
+// MATRIX's normal scale must ride with its corners. The numbers: test/lighting/make_proj_light_vectors.py
+// (build/light/ops.hex, colours.hex). Also: no triangle dropped; SUN LIGHTS only taken while the unit is empty.
 `timescale 1ns / 1ps
 
 module projection_lights_tb;
@@ -11,7 +15,7 @@ module projection_lights_tb;
     reg reset = 1;
 
     localparam MAX_OPS = 20000;
-    localparam LIGHT_STATIONS = 23;               // must match the light units station count in projection.v
+    localparam LIGHT_STATIONS = 23;               // = projection.v's LIGHT_OUT (the light unit's stations; 19 with the lamps)
     reg [515:0] ops [0:MAX_OPS-1];
     reg [95:0] want [0:MAX_OPS-1];
     integer n_ops;
@@ -28,11 +32,11 @@ module projection_lights_tb;
     wire [31:0] dropped_near, dropped_far;
 
     projection dut (
-        .clk(clk), .reset(reset), .focal(16'd738), .near(32'h0001_0000),
+        .clk(clk), .reset(reset), .focal(16'd738), .side_k(21'd120415), .near(32'h0001_0000),
         .matrix_valid(matrix_valid), .matrix_ready(matrix_ready), .matrix(matrix),
         .tri_valid(tri_valid), .tri_ready(tri_ready), .corners(corners), .colour_in(colour_in),
-        .switches_in(switches_in), .normals_in(normals_in), .lit_in(lit_in), .fogged_in(1'b0), .textured_in(1'b0), .texture_slot_in(8'd0), .uvs_in(192'd0),
-        .lights_valid(lights_valid), .lights_ready(lights_ready), .lights(lights), .lamps_valid(1'b0), .lamps_ready(), .lamps(256'd0), .lamp_table_write(2'b00), .lamp_table_row(8'd0), .lamp_table_word(16'd0),
+        .switches_in(switches_in), .normals_in(normals_in), .lit_in(lit_in), .fogged_in(1'b0), .blend_in(2'd0), .textured_in(1'b0), .texture_slot_in(8'd0), .uvs_in(192'd0),
+        .reflect_in(2'd0), .reflect_valid(1'b0), .reflect_ready(), .reflect_setup(172'd0), .lights_valid(lights_valid), .lights_ready(lights_ready), .lights(lights), .lamps_valid(1'b0), .lamps_ready(), .lamps(256'd0), .lamp_table_write(2'b00), .lamp_table_row(8'd0), .lamp_table_word(16'd0), .shine_in(2'd0), .shine_table_write(2'b00), .shine_table_row(11'd0), .shine_table_word(16'd0),
         .out_valid(out_valid), .out_ready(out_ready),
         .x0(x0), .y0(y0), .x1(x1), .y1(y1), .x2(x2), .y2(y2), .z0(z0), .z1(z1), .z2(z2),
         .colour(colour), .switches(switches), .busy(busy),
@@ -41,7 +45,7 @@ module projection_lights_tb;
 
     integer got = 0, wrong = 0, lights_taken_while_busy = 0, n_tris = 0;
 
-    // setups side, take at random moments and compare each triangles colours
+    // setup's side: take at random moments, compare each triangle's colours
     always @(posedge clk) begin
         out_ready <= ($urandom % 3 != 0);
         if (out_valid && out_ready) begin
@@ -51,7 +55,7 @@ module projection_lights_tb;
             end
             got = got + 1;
         end
-        // sun lights taken while a corner is still in the light unit would be a bug
+        // a SUN LIGHTS taken while a corner is in the light unit's stations (1 - LIGHT_OUT) would be a bug
         if (lights_valid && lights_ready && (dut.full[LIGHT_STATIONS:1] != 0)) lights_taken_while_busy = lights_taken_while_busy + 1;
     end
 
@@ -73,7 +77,7 @@ module projection_lights_tb;
         for (i = 0; i < n_ops; i = i + 1) begin
             kind = ops[i][3:0];
             rec = ops[i][515:4];
-            // one record at a time, held until projection takes it
+            // one record at a time, held until projection takes it (as the command processor)
             if (kind == 4'h1) begin
                 matrix = rec[415:0];  matrix_valid = 1;
                 @(posedge clk); while (!matrix_ready) @(posedge clk); #1;
@@ -88,7 +92,7 @@ module projection_lights_tb;
                 @(posedge clk); while (!tri_ready) @(posedge clk); #1;
                 tri_valid = 0;
             end
-            if ($urandom % 4 == 0) begin @(posedge clk); #1; end     // a gap now and then
+            if ($urandom % 4 == 0) begin @(posedge clk); #1; end     // now and then a gap
         end
         t0 = 0;
         while (got < n_tris && t0 < 10000) begin @(posedge clk); t0 = t0 + 1; end

@@ -1,21 +1,25 @@
 // display_pll_tb.v
-// feeds the pll 50 MHz, waits for lock, then measures the 2 clocks it makes
+// Test for pll/display_pll.v (made by Gowin's generator), using Gowin's simulation stand-in for the PLL.
+// Feeds it the board's 50 MHz, waits for lock, then measures the two clocks it makes:
+//   clkout0 must be 74.25 MHz (the pixel clock), clkout1 371.25 MHz (5x, for the serializers).
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module display_pll_tb;
 
-    GSR GSR (.GSRI(1'b1));   // gowins global reset, the sim models need it (1 = not resetting)
+    GSR GSR (.GSRI(1'b1));   // Gowin's global reset, expected by the stand-ins (1 = not resetting)
 
-    // 50 MHz crystal
+    // ---- The board's crystal: 50 MHz = one tick every 20 ns ----
     reg crystal = 0;
     always #10 crystal = ~crystal;
 
-    // the pll being tested
+    // ---- The block being tested ----
     wire lock, pixel_clk, serial_clk;
     display_pll pll (.clkin(crystal), .lock(lock), .clkout0(pixel_clk), .clkout1(serial_clk));
 
-    // check helper
-    // allows a tiny error because the sim pll model rounds to whole picoseconds
+    // ---- Reporting helper ----
+    // Allows 0.05% off: Gowin's PLL stand-in can only step time in whole picoseconds, so a 371.25 MHz clock
+    // (a tick every 2.6936 ns) gets rounded to 2.694 ns in simulation. The real PLL has no such rounding.
     integer failures = 0;
 
     task check_mhz(input string what, input real got_mhz, input real expected_mhz);
@@ -27,7 +31,7 @@ module display_pll_tb;
         end
     endtask
 
-    // measure a clock by timing 1000 rising edges
+    // ---- Measure a clock: time 1000 of its rising edges ----
     realtime start, stop;
 
     task measure(input integer which, output real mhz);
@@ -43,7 +47,7 @@ module display_pll_tb;
         end
     endtask
 
-    // the test
+    // ---- The test itself ----
     real pixel_mhz, serial_mhz;
 
     initial begin

@@ -1,6 +1,14 @@
 // setup_tb.v
-// tests setup.v together with binning.v, triangles in, cards and shelves out to memory
-// the test works out every card itself and compares what landed in memory
+// Test for setup.v together with binning.v: triangles (3 corners each) -> setup -> cards in DDR3, and
+// card numbers + boxes -> binning -> shelves in DDR3. Both write through the real arbiter into the fake memory, with
+// a display competing. The test works out every card itself (the same formulas, written plainly) and compares the
+// 64 bytes of each card in memory. Checks:
+//   1. 300 random triangles (big, small, partly off the screen): every card exactly right, numbered in order
+//   2. back faces: dropped when "hide back faces" is on, flipped (so they draw) when it's off
+//   3. flat slivers and triangles completely off the screen: dropped, and counted
+//   4. the shelves binning made from setup's boxes: every count and number right
+//   5. no handshake mistakes
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module setup_tb;
@@ -15,7 +23,7 @@ module setup_tb;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // setup
+    // ---- setup ----
     reg frame_begin = 0, frame_end = 0;
     wire frame_flushed, setup_busy, setup_overflow;
     wire [16:0] cards_made;
@@ -23,7 +31,7 @@ module setup_tb;
     reg tri_valid = 0;  wire tri_ready;
     reg signed [15:0] x0 = 0, y0 = 0, x1 = 0, y1 = 0, x2 = 0, y2 = 0;
     reg [31:0] z0 = 0, z1 = 0, z2 = 0, colour = 0;
-    reg [95:0] colours = 0;                          // corner k color at bits 32 x k
+    reg [95:0] colours = 0;                          // corner k's colour at bits 32 x k (smooth shading)
     reg [3:0] switches = 0;
     wire card_valid, card_ready;
     wire [16:0] card_number;
@@ -40,13 +48,14 @@ module setup_tb;
         .dropped_back(dropped_back), .dropped_flat(dropped_flat), .dropped_off_screen(dropped_off_screen),
         .tri_valid(tri_valid), .tri_ready(tri_ready),
         .x0(x0), .y0(y0), .x1(x1), .y1(y1), .x2(x2), .y2(y2), .z0(z0), .z1(z1), .z2(z2),
-        .colour(colours), .switches(switches),              // 3 corner colors, flat = all the same
+        .colour(colours), .switches(switches),              //(the 3 corner colours: flat = all the same)
+        .blend(colours[9:8]),                               //(2026-11-19) the blend mode: two bits of the random colour
         .card_valid(card_valid), .card_ready(card_ready), .card_number(card_number),
         .box_left(box_left), .box_right(box_right), .box_top(box_top), .box_bottom(box_bottom),
         .mem_req(req[3]), .mem_cmd(setup_cmd), .mem_addr(setup_addr), .mem_wr_data(setup_data),
         .mem_wr_mask(setup_mask), .mem_grant(grant[3]));
 
-    // binning
+    // ---- binning ----
     reg bin_begin = 0, bin_end = 0;
     wire bin_finished, bin_busy, bin_overflow;
 
@@ -59,7 +68,7 @@ module setup_tb;
         .mem_req(req[2]), .mem_cmd(bin_cmd), .mem_addr(bin_addr), .mem_wr_data(bin_data), .mem_wr_mask(bin_mask),
         .mem_grant(grant[2]));
 
-    // arbiter, fake memory and a display competing for it
+    // ---- the arbiter (binning on port 2, setup on port 3 for this test), the fake memory, a display ----
     wire calibrated, cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, mem_rd_valid;
     wire [2:0] cmd;  wire [28:0] addr;  wire [255:0] wr_data, mem_rd_data;  wire [31:0] wr_data_mask;
 
@@ -92,7 +101,7 @@ module setup_tb;
         .wr_data_rdy(wr_data_rdy), .wr_data_en(wr_data_en), .wr_data_end(wr_data_end), .wr_data(wr_data),
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data));
 
-    // helpers
+    // ---- helpers ----
     integer failures = 0, wrong = 0;
 
     task check(input [8*60-1:0] what, input integer got_value, input integer expected);
@@ -107,24 +116,24 @@ module setup_tb;
     function integer floor16(input integer v);
         floor16 = (v >= 0) ? v / 16 : -((-v + 15) / 16);
     endfunction
-    // the line from corner i to corner j at pixel 0 0 center
+    // the line from corner I to corner J, at pixel (0, 0)'s centre
     function integer line_c(input integer ix, input integer iy, input integer jx, input integer jy);
         line_c = (jx - ix) * (8 - iy) - (jy - iy) * (8 - ix);
     endfunction
 
-    // what the test expects
+    // ---- what the test expects ----
     reg [511:0] want_card [0:MAX_TEST_CARDS-1];
-    reg signed [63:0] want_plane [0:MAX_TEST_CARDS-1][0:2];   // exact A and B, checked to within 2
-    integer corner_x [0:MAX_TEST_CARDS-1][0:2];                // corners as sent, for checking C
+    reg signed [63:0] want_plane [0:MAX_TEST_CARDS-1][0:2];   // exact A, B (rounded), checked to within 2
+    integer corner_x [0:MAX_TEST_CARDS-1][0:2];                // the corners as sent (for checking C)
     integer corner_y [0:MAX_TEST_CARDS-1][0:2];
     reg [31:0] corner_z [0:MAX_TEST_CARDS-1][0:2];
     integer want_cards = 0, want_back = 0, want_flat = 0, want_off = 0;
-    // smooth triangles, 4 color planes
+    // smooth triangles (2026-11-12): slot B's 4 colour planes, channel h's corner values P = channel x q / 512
     reg want_smooth [0:MAX_TEST_CARDS-1];
-    reg signed [63:0] want_cplane [0:MAX_TEST_CARDS-1][0:3][0:1];   // exact A and B per channel
-    reg [31:0] corner_p [0:MAX_TEST_CARDS-1][0:3][0:2];             // P per channel at each corner
+    reg signed [63:0] want_cplane [0:MAX_TEST_CARDS-1][0:3][0:1];   // channel h's exact A, B
+    reg [31:0] corner_p [0:MAX_TEST_CARDS-1][0:3][0:2];             // channel h's P at corner k
     integer smooth_sent = 0;
-    // P = corner color channel x q / 512
+    // P = channel h of a corner's colour x its q / 512, as the hardware: a 41-bit product, bits 40 - 9
     function [31:0] p_value(input [31:0] q, input [31:0] corner_colour, input integer h);
         reg [40:0] product;
         begin
@@ -135,7 +144,7 @@ module setup_tb;
     integer shelf_count [0:459];
     integer shelf_entry [0:459][0:126];
 
-    // work out the card for this triangle, or that its dropped
+    // work out the card for this triangle (or that it's dropped), the plain way
     task expect_triangle(input integer ax, input integer ay, input integer bx, input integer by,
                          input integer cx, input integer cy, input [31:0] za, input [31:0] zb, input [31:0] zc,
                          input [95:0] cols, input [3:0] sw);
@@ -161,7 +170,7 @@ module setup_tb;
             else if (area < 0 && sw[3]) want_back = want_back + 1;
             else if (right < 0 || left > 1279 || bottom < 0 || top > 719) want_off = want_off + 1;
             else begin
-                // the exact plane, lines as given before any flip
+                // the plane, exactly: (a0.z0 + a1.z1 + a2.z2) / area etc., with the lines as given (before any flip)
                 sum_a = 0; sum_b = 0; sum_c = 0;
                 for (k = 0; k < 3; k = k + 1) begin
                     i = (k + 1) % 3;  j = (k + 2) % 3;
@@ -172,7 +181,7 @@ module setup_tb;
                 end
                 want_plane[want_cards][0] = rounded(sum_a, area);
                 want_plane[want_cards][1] = rounded(sum_b, area);
-                // smooth, same plane math per color channel with P
+                // smooth: the same plane maths for each colour channel, with P instead of the distance
                 want_smooth[want_cards] = smooth;
                 if (smooth) for (h = 0; h < 4; h = h + 1) begin
                     sum_a = 0; sum_b = 0;
@@ -190,7 +199,7 @@ module setup_tb;
                     corner_x[want_cards][k] = vx[k];  corner_y[want_cards][k] = vy[k];
                     corner_z[want_cards][k] = (k == 0) ? za : (k == 1) ? zb : zc;
                 end
-                if (area < 0) begin                       // kept back face, swap corners 1 and 2
+                if (area < 0) begin                       // a back face that's kept: swap corners 1 and 2
                     t = vx[1]; vx[1] = vx[2]; vx[2] = t;  t = vy[1]; vy[1] = vy[2]; vy[2] = t;
                 end
                 if (left < 0) left = 0;  if (top < 0) top = 0;
@@ -201,13 +210,14 @@ module setup_tb;
                     c[k * 88 +: 40] = line_c(vx[i], vy[i], vx[j], vy[j]);
                     c[k * 88 + 40 +: 24] = (vy[i] - vy[j]) * 16;
                     c[k * 88 + 64 +: 24] = (vx[j] - vx[i]) * 16;
-                    // top left rule
+                    // the top-left rule: on an edge that's neither left (a > 0) nor top (a = 0, b > 0), c - 1
                     if (!((vy[i] - vy[j]) > 0 || ((vy[i] - vy[j]) == 0 && (vx[j] - vx[i]) > 0)))
                         c[k * 88 +: 40] = line_c(vx[i], vy[i], vx[j], vy[j]) - 1;
                 end
                 c[360 +: 16] = left;  c[376 +: 16] = right;  c[392 +: 16] = top;  c[408 +: 16] = bottom;
                 c[424 +: 32] = cols[31:0];
-                c[456 +: 8] = {smooth ? 4'b0011 : 4'b0001, 1'b0, sw[2:0]};      // slots used, A and also B if smooth
+                c[456 +: 8] = {smooth ? 4'b0011 : 4'b0001, 1'b0, sw[2:0]};      // slots used: A (+ B if smooth)
+                c[422 +: 2] = cols[9:8];                                        // the blend mode (2026-11-19), above the box's bottom
                 want_card[want_cards] = c;
                 for (ty = top / 32; ty <= bottom / 32; ty = ty + 1)
                     for (tx = left / 64; tx <= right / 64; tx = tx + 1) begin
@@ -219,13 +229,13 @@ module setup_tb;
         end
     endtask
 
-    // send a triangle to setup back to back
+    // send a triangle to setup (back to back, like a busy projection stage)
     task send_triangle(input integer ax, input integer ay, input integer bx, input integer by,
                        input integer cx, input integer cy, input [3:0] sw, input smooth);
         begin
             x0 = ax; y0 = ay; x1 = bx; y1 = by; x2 = cx; y2 = cy;
             z0 = $urandom; z1 = $urandom; z2 = $urandom; colour = $urandom; switches = sw;
-            // flat = one color for all 3 corners, smooth = 3 different ones
+            // flat: one colour at all 3 corners; smooth: 3 different ones (corner 0's is the card's slot-A colour)
             colours = smooth ? {$urandom, $urandom, colour} : {3{colour}};
             if (smooth) smooth_sent = smooth_sent + 1;
             expect_triangle(ax, ay, bx, by, cx, cy, z0, z1, z2, colours, sw);
@@ -236,7 +246,7 @@ module setup_tb;
     endtask
 
     integer n, cx, cy, size, kind, t, k, word, plane_wrong, worst, h, smooth_wrong, smooth_checked, too_steep, smooth_steep;
-    // a plane whose exact A or B doesnt fit in 32 bits
+    // a plane whose exact A or B doesn't fit the card's 32 bits
     function steep(input signed [63:0] a, input signed [63:0] b);
         steep = (a >= 64'sd2147483648 || a < -64'sd2147483648 || b >= 64'sd2147483648 || b < -64'sd2147483648);
     endfunction
@@ -246,7 +256,7 @@ module setup_tb;
     reg signed [63:0] plane_at;
     localparam [511:0] PLANE_BITS = {152'd0, 96'hFFFFFFFF_FFFFFFFF_FFFFFFFF, 264'd0};
 
-    // n / d rounded to nearest, d can be negative
+    // n / d rounded to the nearest whole number (d may be negative)
     function signed [63:0] rounded(input signed [127:0] num, input integer den);
         reg signed [127:0] d, q;
         begin
@@ -268,13 +278,12 @@ module setup_tb;
 
         frame_begin = 1; bin_begin = 1; tick; frame_begin = 0; bin_begin = 0;
 
-        // 300 random triangles
         for (n = 0; n < 300; n = n + 1) begin
             kind = $urandom % 10;
             size = (kind == 0) ? 600 : (kind < 4) ? 120 : 25;
             cx = ($urandom % 1500) - 110;  cy = ($urandom % 940) - 110;
             sw = {($urandom % 2) == 0, 3'b111};            // half of them hide back faces
-            if (n % 37 == 5)                                // flat sliver, three corners in a row
+            if (n % 37 == 5)                                // a flat sliver: three corners in a row
                 send_triangle(cx * 16, cy * 16, (cx + 10) * 16, (cy + 5) * 16, (cx + 20) * 16, (cy + 10) * 16, sw, n % 3 == 0);
             else if (n % 41 == 7)                           // completely off the screen
                 send_triangle(-900 * 16, 100 * 16, -700 * 16, 120 * 16, -800 * 16, 300 * 16, sw, n % 3 == 0);
@@ -291,37 +300,41 @@ module setup_tb;
         while (!frame_flushed) tick;
         bin_end = 1; tick; bin_end = 0;
         while (!bin_finished) tick;
-        repeat (8) tick;   // let the last writes land
+        repeat (8) tick;   // the last writes may still be in the arbiter's output buffer for a clock or two
 
-        // check every card in memory
+        // 1 + 2. every card in memory, 64 bytes, against the test's own
         $display("300 triangles in (back faces, slivers and off-screen ones mixed in):");
         check("cards made", cards_made, want_cards);
         wrong = 0;  plane_wrong = 0;  worst = 0;  too_steep = 0;
         for (n = 0; n < want_cards; n = n + 1) begin
             got = {memory.memory[CARDS_START + n * 8 + 1], memory.memory[CARDS_START + n * 8]};
-            // everything but the plane must be exact
+            // everything but the plane: exact
             if ((got & ~PLANE_BITS) !== want_card[n]) begin
                 if (wrong < 3) $display("        card %0d differs", n);
                 wrong = wrong + 1;
             end
-            // a plane with X bits is wrong
+            // (a plane with unknown (X) bits is wrong: comparisons with X don't count as "different" by themselves)
             if (^got[264 +: 96] === 1'bx) begin
                 if (plane_wrong < 3) $display("        card %0d: the plane has unknown (X) bits", n);
                 plane_wrong = plane_wrong + 1;
             end
-            // planes too steep for 32 bits are counted, not checked
+            // a plane too steep for the card's 32-bit A and B (a near-sliver with wildly different random depths) is
+            // counted, not checked (as main's setup test)
             if (steep(want_plane[n][0], want_plane[n][1])) too_steep = too_steep + 1;
             else begin
-            // A and B within a small allowance
+            // the plane's A and B: within 2 of exact, plus a billionth of the value's size (the reciprocal's accuracy)
             for (k = 1; k < 3; k = k + 1) begin
-                diff = got[264 + 32 * k +: 32] - want_plane[n][k - 1][31:0];       // card order is C A B
+                diff = got[264 + 32 * k +: 32] - want_plane[n][k - 1][31:0];       // card order: C, A, B
                 allowed = 2 + ((want_plane[n][k - 1] < 0 ? -want_plane[n][k - 1] : want_plane[n][k - 1]) >>> 30);
                 if (diff > allowed || diff < -allowed) begin
                     if (plane_wrong < 3) $display("        card %0d plane value %0d off by %0d", n, k, diff);
                     plane_wrong = plane_wrong + 1;
                 end
             end
-            // the plane must give each corners depth, with a rounding allowance
+            // C: the plane, as card_prep and the raster will use it (C + A.x + B.y with the card's own A and B),
+            // must give each corner's depth. Exact at corner 0 (C is made from it) give or take rounding; at the other
+            // two, A's and B's rounding (half a unit per pixel) adds up over the distance from corner 0.
+            // (32-bit numbers that wrap around, like the raster's)
             for (k = 0; k < 3; k = k + 1) begin
                 plane_at = $signed(got[264 +: 32])
                          + (($signed(got[296 +: 32]) * (corner_x[n][k] - 8) + $signed(got[328 +: 32]) * (corner_y[n][k] - 8)) >>> 4);
@@ -338,7 +351,8 @@ module setup_tb;
         end
         check("cards with a wrong line, box, colour or switch bit", wrong, 0);
         check("distance plane values off by more than allowed", plane_wrong, 0);
-        // smooth cards, same checks on each color plane
+        // smooth cards: slot B (bursts 2, 3): channel h's plane C, A, B at bits h x 96, the rest 0. A and B within the
+        // depth plane's allowance; the plane at each corner (C + A.x + B.y, as card_prep and the raster use it) = P
         smooth_wrong = 0;  smooth_checked = 0;  smooth_steep = 0;
         for (n = 0; n < want_cards; n = n + 1) if (want_smooth[n]) begin
             smooth_checked = smooth_checked + 1;
@@ -380,12 +394,12 @@ module setup_tb;
         $display("  (the plane's largest miss at a corner: %0d, out of depths up to 4 billion)", worst);
         $display("  (%0d near-slivers with random depths too steep for a 32-bit slope: not checked)", too_steep);
 
-        // the dropped ones
+        // 3. the dropped ones
         check("dropped: facing away (with hide back faces on)", dropped_back, want_back);
         check("dropped: flat slivers", dropped_flat, want_flat);
         check("dropped: off the screen", dropped_off_screen, want_off);
 
-        // the shelves
+        // 4. the shelves
         wrong = 0;
         for (t = 0; t < 460; t = t + 1) begin
             burst = memory.memory[SHELVES_START + t * SHELF_BURSTS];
@@ -409,7 +423,6 @@ module setup_tb;
         $finish;
     end
 
-    // watchdog
     initial begin
         #100_000_000;
         $display("  FAIL  stuck at time %0d ns", $time);

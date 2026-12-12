@@ -1,6 +1,11 @@
 // spin_tb.v
-// spinning pyramid test, commands through projection, setup, binning and the back half
-// saves every frame and checks each triangle projection gives setup
+// The spinning-pyramid test: the whole GPU built so far, frame after frame.
+//   commands (build/spin/commands.hex from test/picture/make_spin.py): matrices + triangles in 3D, per frame
+//     -> projection (3D -> screen) -> setup -> binning -> the back half -> the frame buffer
+//     -> each frame saved as build/spin/frame_NN.hex (test/picture/spin_to_gif.py makes the pictures and the GIF)
+// Also checks every triangle projection hands setup against build/spin/expected.hex (to within 1/16 pixel).
+// Everything goes through the real arbiter into the fake DDR3, with a display competing.
+// Run it with test/picture/run_spin_test.sh.
 `timescale 1ns / 1ps
 
 module spin_tb;
@@ -17,7 +22,7 @@ module spin_tb;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // command list and expected answers
+    // ---- the command list and the expected answers ----
     reg [511:0] commands [0:MAX_COMMANDS - 1];
     reg [255:0] expected [0:MAX_COMMANDS - 1];
     initial begin
@@ -25,7 +30,7 @@ module spin_tb;
         $readmemh("build/spin/expected.hex", expected);
     end
 
-    // projection
+    // ---- projection ----
     reg matrix_valid = 0, tri_valid = 0;
     wire matrix_ready, tri_ready;
     reg [511:0] cmd_now = 0;
@@ -37,16 +42,16 @@ module spin_tb;
     wire [31:0] dropped_near, dropped_far;
 
     projection project (
-        .clk(clk), .reset(reset), .focal(16'd738), .near(32'd19661),
+        .clk(clk), .reset(reset), .focal(16'd738), .side_k(21'd120415), .near(32'd19661),
         .matrix_valid(matrix_valid), .matrix_ready(matrix_ready), .matrix({32'd0, cmd_now[383:0]}),
         .tri_valid(tri_valid), .tri_ready(tri_ready), .corners(cmd_now[287:0]),
-        .colour_in(cmd_now[383:288]), .switches_in(cmd_now[387:384]), .normals_in(90'd0), .lit_in(1'b0), .fogged_in(1'b0), .textured_in(1'b0), .texture_slot_in(8'd0), .uvs_in(192'd0), .lights_valid(1'b0), .lights_ready(), .lights(312'd0), .lamps_valid(1'b0), .lamps_ready(), .lamps(256'd0), .lamp_table_write(2'b00), .lamp_table_row(8'd0), .lamp_table_word(16'd0),
+        .colour_in(cmd_now[383:288]), .switches_in(cmd_now[387:384]), .normals_in(90'd0), .lit_in(1'b0), .fogged_in(1'b0), .textured_in(1'b0), .texture_slot_in(8'd0), .uvs_in(192'd0), .reflect_in(2'd0), .reflect_valid(1'b0), .reflect_ready(), .reflect_setup(172'd0), .lights_valid(1'b0), .lights_ready(), .lights(312'd0), .lamps_valid(1'b0), .lamps_ready(), .lamps(256'd0), .lamp_table_write(2'b00), .lamp_table_row(8'd0), .lamp_table_word(16'd0), .shine_in(2'd0), .shine_table_write(2'b00), .shine_table_row(11'd0), .shine_table_word(16'd0),
         .out_valid(proj_valid), .out_ready(proj_ready),
         .x0(px0), .y0(py0), .x1(px1), .y1(py1), .x2(px2), .y2(py2), .z0(pz0), .z1(pz1), .z2(pz2),
         .colour(pcolour), .switches(pswitches),
         .busy(proj_busy), .dropped_near(dropped_near), .dropped_too_far_out(dropped_far));
 
-    // setup
+    // ---- setup ----
     reg front_begin = 0, setup_end = 0, bin_end = 0;
     wire setup_flushed, setup_busy, setup_overflow;
     wire [16:0] cards_made;
@@ -74,7 +79,7 @@ module spin_tb;
         .mem_req(req[3]), .mem_cmd(setup_cmd), .mem_addr(setup_addr), .mem_wr_data(setup_data),
         .mem_wr_mask(setup_mask), .mem_grant(grant[3]));
 
-    // binning
+    // ---- binning ----
     wire bin_finished, bin_busy, bin_overflow;
     binning #(.SHELF_BURSTS(SHELF_BURSTS)) shelves (
         .clk(clk), .reset(reset),
@@ -85,18 +90,19 @@ module spin_tb;
         .mem_req(req[4]), .mem_cmd(bin_cmd), .mem_addr(bin_addr), .mem_wr_data(bin_data), .mem_wr_mask(bin_mask),
         .mem_grant(grant[4]));
 
-    // the back half
+    // ---- the back half ----
     reg draw_start = 0;
     wire frame_done, gpu_busy;
     gpu_back_half #(.SHELF_BURSTS(SHELF_BURSTS)) back_half (
         .fog_colour(24'd0), .fog_table_write(1'b0), .fog_table_row(8'd0), .fog_table_word(16'd0),
+        .texture_slot_write(1'b0), .texture_slot_number(8'd0), .texture_slot_description(42'd0), .texture_error(), .speed_a(1'b1), .speed_b(1'b1),
         .clk(clk), .reset(reset),
         .frame_start(draw_start), .shelves_start(SHELVES_START[24:0]), .cards_start(CARDS_START[24:0]),
         .frame_buffer_start(25'd0), .clear_colour(32'hFF1C_2230), .frame_done(frame_done), .busy(gpu_busy),
         .mem_req(req[2]), .mem_cmd(gpu_cmd), .mem_addr(gpu_addr), .mem_wr_data(gpu_data), .mem_wr_mask(gpu_mask),
         .mem_grant(grant[2]), .mem_rd_valid(rd_valid[2]), .mem_rd_data(rd_data));
 
-    // arbiter, fake memory and a display
+    // ---- the arbiter (display 1, back half 2, setup 3, binning 4), the fake memory, a display ----
     wire calibrated, cmd_ready, cmd_en, wr_data_rdy, wr_data_en, wr_data_end, mem_rd_valid;
     wire [2:0] cmd;  wire [28:0] addr;  wire [255:0] wr_data, mem_rd_data;  wire [31:0] wr_data_mask;
 
@@ -133,7 +139,7 @@ module spin_tb;
         begin @(posedge clk); #1; end
     endtask
 
-    // check projections answers as setup takes them
+    // ---- checking projection's answers as setup takes them ----
     integer checked = 0, wrong = 0;
     reg [255:0] want;
     function integer near_enough(input signed [15:0] got, input signed [15:0] exp);
@@ -175,7 +181,7 @@ module spin_tb;
         n = 0;
         frame = 0;
         while (commands[n][511:508] !== 4'hF) begin
-            // front half for one frame
+            // ----- the front half for one frame -----
             front_begin = 1; tick; front_begin = 0;
             kind = commands[n][511:508];
             while (kind != 4'd3) begin
@@ -194,14 +200,14 @@ module spin_tb;
                 n = n + 1;
                 kind = commands[n][511:508];
             end
-            n = n + 1;                                   // past the end of frame
+            n = n + 1;                                   // past the end-of-frame
             while (proj_busy) tick;
             setup_end = 1; tick; setup_end = 0;
             while (!setup_flushed) tick;
             bin_end = 1; tick; bin_end = 0;
             while (!bin_finished) tick;
 
-            // back half draws it
+            // ----- the back half draws it -----
             draw_start = 1; tick; draw_start = 0;
             back_start = $time;
             while (!frame_done) tick;

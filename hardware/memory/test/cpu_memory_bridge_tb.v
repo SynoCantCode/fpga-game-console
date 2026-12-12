@@ -1,22 +1,29 @@
 // cpu_memory_bridge_tb.v
-// fake cpu bus -> bridge -> arbiter -> fake memory, with a hungry fake gpu competing
-// a byte array model says what every read should return
-// tests every size at every position, cache line bursts, and lots of random reads and writes
+// Test for cpu_memory_bridge.v on the real memory path: a pretend CPU (an AHB master, pipelined like the real one:
+// the next address phase overlaps the current data phase) -> the bridge -> memory_arbiter (port 3) -> fake memory
+// controller, with a hungry "GPU" on port 2 competing the whole time. A simple model of memory (an array of bytes)
+// says what every read should return. Checks:
+//   1. single writes and reads of every size (1, 2, 4, 8 bytes) at every position, byte for byte
+//   2. cache-line bursts: a wrapping burst of 4 reads costs exactly ONE memory trip, and returns the right 32 bytes
+//   3. cache-line write bursts (4 x 8 bytes)
+//   4. thousands of random reads and writes, all matching the model
+//   5. a read after a write sees the new data (the bridge never answers from an old copy)
+// Run it with run_tests.sh in this folder.
 `timescale 1ns / 1ps
 
 module cpu_memory_bridge_tb;
 
-    localparam MEMORY_BYTES = 16384;            // area the test uses
+    localparam MEMORY_BYTES = 16384;            // the area the test uses: 16 KB = 512 blocks
 
     reg clk = 0;
     always #5 clk = ~clk;
     reg reset = 1;
 
-    // the fake cpus bus wires
+    // ---- The pretend CPU's AHB wires ----
     reg [31:0] haddr = 0;  reg [1:0] htrans = 0;  reg hwrite = 0;  reg [2:0] hsize = 0;  reg [63:0] hwdata = 0;
     wire [63:0] hrdata;  wire hready, hresp;
 
-    // bridge, arbiter, fake memory
+    // ---- The bridge, the arbiter, the fake memory ----
     wire [4:0] req, grant, rd_valid;
     wire [2:0] bridge_cmd;  wire [28:0] bridge_addr;  wire [255:0] bridge_data, rd_data;  wire [31:0] bridge_mask;
     reg gpu_req = 0;  reg [28:0] gpu_addr = {1'b0, 25'd1000, 3'b000};
@@ -31,7 +38,7 @@ module cpu_memory_bridge_tb;
         .req(door_req), .cmd(door_cmd), .addr(door_addr), .wr_data(door_data), .wr_mask(door_mask),
         .grant(door_grant), .rd_valid(rd_valid[3]), .rd_data(rd_data));
 
-    // 2 request buffers between the bridge and the arbiter like in console_top.v
+    // the TWO 2-slot buffers between the bridge and the arbiter, as in console_top.v (2026-11-14: the second sits by the arbiter)
     wire mid_valid, mid_room;  wire [3 + 29 + 256 + 32 - 1:0] mid_data;
     request_buffer #(.WIDTH(3 + 29 + 256 + 32)) cpu_to_arbiter (
         .clk(clk), .reset(reset),
@@ -61,7 +68,7 @@ module cpu_memory_bridge_tb;
         .wr_data_rdy(wr_data_rdy), .wr_data_en(wr_data_en), .wr_data_end(wr_data_end), .wr_data(wr_data),
         .wr_data_mask(wr_data_mask), .rd_data_valid(mem_rd_valid), .rd_data(mem_rd_data));
 
-    // hungry gpu, writes nonstop to blocks outside the cpus area
+    // the hungry GPU: writes to blocks 1000 .. 1999 nonstop (never the CPU's area)
     always @(posedge clk) begin
         #1;
         if (!reset && calibrated) begin
@@ -70,19 +77,21 @@ module cpu_memory_bridge_tb;
         end
     end
 
-    // model of memory, what every byte should be
+    // ---- The model of memory: what every byte should be ----
     reg [7:0] model [0:MEMORY_BYTES-1];
     integer i;
     initial for (i = 0; i < MEMORY_BYTES; i = i + 1) model[i] = 8'h00;
 
-    // count the bridges memory reads to check a burst costs one trip
+    // count the bridge's memory reads (to check a burst costs one trip)
     integer bridge_reads = 0;
     always @(posedge clk) if (grant[3] && bridge_cmd == 3'b001) bridge_reads = bridge_reads + 1;
 
     integer failures = 0, wrong_reads = 0, reads_checked = 0;
 
-    // fake cpu, a pipelined burst of n transfers (n = 1 for a single one)
-    // the next address goes up while the previous transfers data phase finishes
+    // ---- The pretend CPU: a pipelined AHB burst of n transfers (n = 1 for a single one) ----
+    // Each round: on the falling edge, put up the next address phase (or IDLE after the last) and, for a write, the
+    // data of the transfer before it; then wait for a rising edge with hready = 1: that edge takes the new address
+    // phase AND finishes the previous transfer's data phase (a read's data is caught right there).
     reg [31:0] beat_addr [0:3];
     reg [63:0] beat_data [0:3];
     reg [63:0] got [0:3];
@@ -94,9 +103,9 @@ module cpu_memory_bridge_tb;
                 @(negedge clk);
                 if (k < n) begin
                     haddr = beat_addr[k];  hwrite = is_write;  hsize = size;
-                    htrans = (k == 0) ? 2'b10 : 2'b11;     // nonseq first then seq
+                    htrans = (k == 0) ? 2'b10 : 2'b11;     // NONSEQ first, then SEQ
                 end else begin
-                    htrans = 2'b00;                        // idle
+                    htrans = 2'b00;                        // IDLE
                 end
                 if (k > 0 && is_write) hwdata = beat_data[k-1];
                 @(posedge clk);
@@ -106,7 +115,7 @@ module cpu_memory_bridge_tb;
         end
     endtask
 
-    // the bytes a transfer touches in the model
+    // the model's view: the bytes a transfer touches
     task model_write(input [31:0] a, input [2:0] size, input [63:0] data);
         integer b;
         for (b = 0; b < (1 << size); b = b + 1) model[a + b] = data[(a[2:0] + b) * 8 +: 8];
@@ -141,7 +150,7 @@ module cpu_memory_bridge_tb;
         end
     endtask
 
-    // a wrapping cache line burst starting at piece "first" of the block
+    // a wrapping cache-line burst: starting at piece "first" of the block at "base", then around the block
     task line_burst(input is_write, input [31:0] base, input integer first);
         integer k;
         begin
@@ -161,7 +170,7 @@ module cpu_memory_bridge_tb;
         else begin $display("  FAIL  %0s: got %0d, expected %0d .. %0d", what, got_value, low, high); failures = failures + 1; end
     endtask
 
-    // the test
+    // ---- The test itself ----
     integer s, offset, trips_before, n, wrong_before;
     reg [31:0] a;
 
@@ -171,7 +180,7 @@ module cpu_memory_bridge_tb;
         reset = 0;
         wait (calibrated);
 
-        // test 1 every size at every position
+        // 1. every size at every position
         for (s = 0; s <= 3; s = s + 1)
             for (offset = 0; offset < 32; offset = offset + (1 << s))
                 single_write(32'h100 + offset + s * 64, s, {$urandom, $urandom});
@@ -181,7 +190,7 @@ module cpu_memory_bridge_tb;
         $display("Single transfers of 1, 2, 4 and 8 bytes at every position:");
         check("reads that came back wrong", wrong_reads, 0, 0);
 
-        // test 2 cache lines, write bursts then wrapping read bursts from every piece
+        // 2 + 3. cache lines: write bursts, then wrapping read bursts starting at every piece
         for (n = 0; n < 4; n = n + 1) line_burst(1, 32'h800 + n * 32, n);
         wrong_before = wrong_reads;
         trips_before = bridge_reads;
@@ -190,7 +199,7 @@ module cpu_memory_bridge_tb;
         check("wrong reads", wrong_reads - wrong_before, 0, 0);
         check("memory trips for 4 read bursts (one each)", bridge_reads - trips_before, 4, 4);
 
-        // test 3 random everything
+        // 4. random everything
         wrong_before = wrong_reads;
         for (n = 0; n < 3000; n = n + 1) begin
             s = $urandom % 4;

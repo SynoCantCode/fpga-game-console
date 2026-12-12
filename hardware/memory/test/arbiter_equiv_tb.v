@@ -1,6 +1,5 @@
 `timescale 1ns/1ps
-// arbiter_equiv_tb.v
-// new arbiter vs the old one, same random inputs, every output compared every tick
+// arbiter_equiv_tb (2026-11-14): the new arbiter (budget choices worked out ahead) vs the old one: the same random inputs, every output every tick
 module arb_equiv_tb;
     reg clk = 0; always #5 clk = !clk;
     reg reset = 1;
@@ -22,7 +21,7 @@ module arb_equiv_tb;
         repeat (3) @(posedge clk); reset = 0;
         for (t = 0; t < 400000; t = t + 1) begin
             @(negedge clk);
-            mode = (t / 20000) % 4;              // phases busy, sparse, controller stalling, mixed
+            mode = (t / 20000) % 4;              // phases: busy, sparse, controller stalling, mixed
             for (i = 0; i < 5; i = i + 1) begin
                 if (g0[i] || !req[i] || ($random(seed) & 31) == 0)
                     req[i] = (mode == 1) ? (($random(seed) & 7) == 0) : (($random(seed) & 3) != 0);
@@ -52,8 +51,12 @@ module arb_equiv_tb;
         if (!new_one.budget_left) windows = windows + 1;
         if (!new_one.budget_left && g0[4:2] != 0) took_at_window = took_at_window + 1;
         if (g0 != 0) grants = grants + 1;
-        if ({g0, v0, d0, c0, k0, a0, e0, n0, w0, m0, new_one.credit, new_one.has_credit} !==
-            {g1, v1, d1, c1, k1, a1, e1, n1, w1, m1, old_one.credit, old_one.has_credit}) begin
+        //(2026-12-05, fix M) the command and address count on the ticks the controller takes a command (cmd_en), the
+        //data and mask on the ticks it takes data (wr_data_en): on other ticks the output buffer's empty slot shows an
+        //entry nobody looks at, which fix M lets differ. Everything else must be the same on every tick.
+        if ({g0, v0, d0, c0, e0, n0, new_one.credit, new_one.has_credit} !==
+            {g1, v1, d1, c1, e1, n1, old_one.credit, old_one.has_credit}
+            || (c0 && {k0, a0} !== {k1, a1}) || (e0 && {w0, m0} !== {w1, m1})) begin
             bad = bad + 1; if (bad < 5) $display("tick %0d: differ", t);
         end
     end

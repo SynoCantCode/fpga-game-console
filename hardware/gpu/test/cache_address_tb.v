@@ -1,6 +1,6 @@
-// cache_address_tb.v
-// test for cache_address against the python model, bit for bit
-// a new block goes in every clock and each answer is compared when it comes out
+// cache_address_tb.v: cache_address against the Python model (test/texture/tex_cache.py), bit for bit.
+// cache_address_check.py writes build/cache_address/in.hex (a block a line) and out.hex (the model's place, tag and
+// burst). A new block goes in EVERY clock; each answer is compared 2 clocks later.
 `timescale 1ns / 1ps
 module cache_address_tb;
 
@@ -28,7 +28,7 @@ wire [52:0] got = {burst, tag, place};
 always @(posedge clk) begin
     now <= (sent < COUNT) ? cases[sent] : 61'd0;
     sent <= sent + 1;
-    // answer of the block sent LATENCY + 1 clocks ago, now is one register in front of the unit
+    //the answer of the block sent LATENCY + 1 clocks ago ("now" itself is one register in front of the unit)
     if (sent > LATENCY && checked < COUNT) begin
         if (got !== answers[checked]) begin
             wrong = wrong + 1;
