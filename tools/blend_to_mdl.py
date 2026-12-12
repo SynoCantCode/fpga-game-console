@@ -1,4 +1,4 @@
-# export_model.py
+# blend_to_mdl.py
 # turns the active blender object into a .MDL file for the console
 import struct
 import sys

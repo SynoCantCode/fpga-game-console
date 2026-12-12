@@ -5,7 +5,7 @@ PC-side tools for making content for the console and getting it onto the board.
 | Tool | Does |
 |---|---|
 | `make_texture.py` | picture → `.RTX` texture file in the GPU's memory layout |
-| `export_model.py` | Blender object → `.MDL` model file of GPU triangle records |
+| `blend_to_mdl.py` | Blender object → `.MDL` model file of GPU triangle records |
 | `send_game.py` | sends a built game to the board over the USB serial line, to run or to install |
 
 Needs Python 3 with `pillow`, `numpy` (textures) and `pyserial` (uploads): `pip install -r requirements.txt`. The model exporter runs inside Blender.
@@ -32,12 +32,12 @@ python make_texture.py PICTURE OUT.RTX [--format 565|1555|4444] [--size WxH] [--
 
 On the console: `gpu.load_texture(slot, "NAME.RTX", where, room, switches)` loads the file from the game's folder and sets the texture slot from the header.
 
-## export_model.py
+## blend_to_mdl.py
 
 Run it with Blender, without a window:
 
 ```
-blender --background MODEL.blend --python export_model.py -- OUT.MDL
+blender --background MODEL.blend --python blend_to_mdl.py -- OUT.MDL
 ```
 
 It exports the active object of the `.blend` file. Leave out `MODEL.blend` and use `--factory-startup` to export Blender's default cube.
