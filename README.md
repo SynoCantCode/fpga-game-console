@@ -19,6 +19,7 @@ This repo only shows the hardware side and it is still in progress. The console'
 - [GPU poster, cell by cell](docs/hardware/gpu-poster-cells.pdf) (PDF): the whole GPU as 115,909 cells and 285,126 connections, generated from the Verilog. Zoom in
 - [GPU poster, module by module](docs/hardware/gpu-poster-modules.pdf) (PDF): all 134 module instances and 1,658 named wires
 - [Console Wiring Guide](docs/hardware/wiring-guide.pdf) (PDF): how the SD card, the clock, the front-panel chip and the wireless chip connect to the board, wire by wire, with the board test results (the controllers themselves are in the Controllers Manual)
+- [3D Model Format](docs/models/model-format.pdf) (PDF): the path of a triangle from Blender to the GPU: the exporter's conversion rules, the .MDL file and its 64-byte records bit by bit, what is in a record and what is a command, and the VS Code model viewer
 
 ## Controllers manual
 
