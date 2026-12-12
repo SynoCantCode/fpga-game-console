@@ -100,6 +100,69 @@ def read_triangles(mesh):
 
 
 
+# sorting the triangles
+# neighbors in the model become neighbors in the file so the gpu reads them in runs
+GRID_STEPS = 1024
+GRID_BITS = 10
+
+
+# the middle of a triangle
+def triangle_center(corners):
+    total_x = 0
+    total_y = 0
+    total_z = 0
+    for position, normal, uv in corners:
+        total_x = total_x + position[0]
+        total_y = total_y + position[1]
+        total_z = total_z + position[2]
+    return (total_x / 3, total_y / 3, total_z / 3)
+
+
+# the smallest and largest x y z of all centers
+def find_box(centers):
+    low = [min(center[axis] for center in centers) for axis in range(3)]
+    high = [max(center[axis] for center in centers) for axis in range(3)]
+    return low, high
+
+
+# where a value sits inside the box, 0 to 1023
+def grid_spot(value, low, high):
+    if high == low:
+        return 0
+    return int((value - low) / (high - low) * (GRID_STEPS - 1))
+
+
+# weave the bits of the 3 spots into one number, top bits first
+def z_order_number(spot_x, spot_y, spot_z):
+    number = 0
+    for bit in range(GRID_BITS - 1, -1, -1):
+        number = number * 2 + ((spot_z >> bit) & 1)
+        number = number * 2 + ((spot_y >> bit) & 1)
+        number = number * 2 + ((spot_x >> bit) & 1)
+    return number
+
+
+# the triangles in z order
+def sort_triangles(triangles):
+    if len(triangles) < 2:
+        return triangles
+    centers = [triangle_center(corners) for corners in triangles]
+    low, high = find_box(centers)
+    numbers = []
+    for center in centers:
+        spot_x = grid_spot(center[0], low[0], high[0])
+        spot_y = grid_spot(center[1], low[1], high[1])
+        spot_z = grid_spot(center[2], low[2], high[2])
+        numbers.append(z_order_number(spot_x, spot_y, spot_z))
+    order = sorted(range(len(triangles)), key=lambda k: numbers[k])
+    return [triangles[k] for k in order]
+
+
+
+
+
+
+
 
 
 
@@ -178,7 +241,7 @@ def write_file(path, header, records):
 def main():
     mesh = get_mesh()
     has_uv = mesh.uv_layers.active is not None
-    triangles = read_triangles(mesh)
+    triangles = sort_triangles(read_triangles(mesh))
     records = []
     for corners in triangles:
         records.append(pack_triangle(corners, has_uv))

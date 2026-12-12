@@ -1,71 +1,67 @@
 # Tools
 
-PC-side tools for making content for the console and getting it onto the board.
+PC scripts for making things for the console and getting them onto it.
 
-| Tool | Does |
-|---|---|
-| `make_texture.py` | picture → `.RTX` texture file in the GPU's memory layout |
-| `blend_to_mdl.py` | Blender object → `.MDL` model file of GPU triangle records |
-| `send_game.py` | sends a built game to the board over the USB serial line, to run or to install |
-
-Needs Python 3 with `pillow`, `numpy` (textures) and `pyserial` (uploads): `pip install -r requirements.txt`. The model exporter runs inside Blender.
+Install what they need with `pip install -r requirements.txt` (pillow, numpy, pyserial).
+The model exporter runs inside Blender.
 
 ## make_texture.py
+
+Turns a picture into a .RTX texture.
 
 ```
 python make_texture.py PICTURE OUT.RTX [--format 565|1555|4444] [--size WxH] [--dither] [--preview CHECK.png]
 ```
 
-- The picture's width and height must each be a power of two from 8 to 1024, or use `--size` to resize it first.
-- The format is picked from the picture's alpha unless `--format` is given:
+Width and height have to be powers of two from 8 to 1024. Use --size to resize first.
+If you leave out --format it picks one from the picture's alpha:
+565 for solid pictures, 1555 for cut-outs, 4444 for see-through.
+--dither hides color banding. --preview saves a PNG of what the GPU will show.
 
-| Format | Texel (16 bits) | For |
-|---|---|---|
-| 565 | 5 red, 6 green, 5 blue | solid pictures |
-| 1555 | 1 alpha bit + 5 / 5 / 5 | cut-outs (alpha only 0 or 255) |
-| 4444 | 4 alpha + 4 / 4 / 4 | see-through (any other alpha) |
+The file is a 32 byte header (RTEX, version, data bytes, log2 width, log2 height, format)
+then every mip level. The layout math is in texture_layout.py, a copy of the one the GPU's
+tests use in hardware/gpu/test/texture.
 
-- `--dither` mixes neighboring colors in a fixed 4 × 4 pattern so slow gradients don't show bands.
-- `--preview` writes a PNG of exactly what the GPU will show.
-
-**The file:** a 32-byte header (`RTEX`, version, data bytes, log2 width, log2 height, format, 0, 0), then every mip level down to 1 × 1. Texels are stored in 4 × 4 squares (one 32-byte memory read each), squares in 8 × 8 groups (32 × 32 texels), groups row by row. The layout math is in `texture_layout.py`, a copy of the file the GPU's own tests check the hardware against (`hardware/gpu/test/texture/texture_layout.py`); if the layout ever changes, copy it again.
-
-On the console: `gpu.load_texture(slot, "NAME.RTX", where, room, switches)` loads the file from the game's folder and sets the texture slot from the header.
+In a game: `gpu.load_texture(slot, "NAME.RTX", where, room, switches)`
 
 ## blend_to_mdl.py
 
-Run it with Blender, without a window:
+Exports the active Blender object as a .MDL model.
 
 ```
 blender --background MODEL.blend --python blend_to_mdl.py -- OUT.MDL
 ```
 
-It exports the active object of the `.blend` file. Leave out `MODEL.blend` and use `--factory-startup` to export Blender's default cube.
+Blender's Z up becomes the console's Y up, positions are multiplied by 65536,
+normals by 512, and uv is counted in texels. The triangles are sorted so the ones
+next to each other in the model are next to each other in the file, which makes
+the GPU faster.
 
-**The conversion:**
+The file is a 32 byte header (RMDL, version, data bytes, triangles, records, has uv)
+then one 64 byte TRIANGLE record per triangle, plus a UV record after each one if the
+mesh has uv.
 
-| Blender | Console |
-|---|---|
-| faces of any shape | triangles (`mesh.loop_triangles`) |
-| x, y, z with Z up | (x, z, y) with Y up, then × 65536 (Q16.16) |
-| front = corners counter-clockwise | the corners written A, C, B (the GPU's front is clockwise on screen) |
-| face normal | swapped the same way, × 512, kept within −512 … 511 (10 bits) |
-| uv, v = 0 at the bottom | u × width × 256, (1 − v) × height × 256 (the texture's row 0 is the top) |
+In a game: `gpu.load_model("NAME.MDL", where, room)`
 
-**The file:** a 32-byte header (`RMDL`, version, data bytes, triangle count, record count, flags: bit 0 = has uv, 0, 0), then one 64-byte TRIANGLE record per triangle, each followed by a 64-byte UV record when the mesh has uv. The records are exactly what the GPU reads.
+## Sending things to the console
 
-## send_game.py
+The console only listens when it's at home with no game running.
+All three use COM11.
 
 ```
-python send_game.py GAME.bin [--install NAME] [PORT] [SECONDS]
+python test_game.py GAME.bin                     run a game without saving it
+python send_file.py MYGAME GAME.BIN ROCK.MDL     put files in GAMES/MYGAME on the card
+python run_game.py MYGAME                        start GAMES/MYGAME/GAME.BIN
+python delete_file.py MYGAME ROCK.MDL            delete files from GAMES/MYGAME
+python delete_file.py MYGAME                     delete the folder, it has to be empty
 ```
 
-- Without `--install`, the game runs from memory and a restart brings back the game on the card.
-- With `--install NAME` it is also written to the game card as `GAMES/NAME/GAME.BIN`.
-- `PORT` defaults to `COM11`. `SECONDS` is how long to show the board's output afterwards (default 20).
+pc_link.py is the shared part. Each one knocks first (RVGM test, RVFL file, RVRN run, RVDL delete),
+waits for UPLOAD READY, then sends a short header and the data with a checksum.
+The header goes at 115,200 baud. For the data both sides switch to 2,000,000 and back after,
+so 120 KB takes about a second and 2 MB about 15.
+A file only goes on the card if the checksum matches.
 
-The kernel watches the serial line for a knock (`RVGM` = run, `RVIN` + a folder name = install), ends the running game, answers `UPLOAD READY`, then takes the length, the bytes and a checksum.
+## Looking at the files
 
-## Viewing the files
-
-The Rivet VS Code extension (`language/vscode`) opens `.RTX` files as pictures (every mip level) and `.MDL` files in 3D, with each triangle's record decoded.
+The Rivet VS Code extension in language/vscode opens .RTX textures and .MDL models.
