@@ -18,6 +18,7 @@ This repo only shows the hardware side and it is still in progress. The console'
 - [Console Hardware Architecture](docs/hardware/hardware-architecture.pdf) (PDF): how every part of the hardware works, module by module, from the Verilog itself
 - [GPU poster, cell by cell](docs/hardware/gpu-poster-cells.pdf) (PDF): the whole GPU as 115,909 cells and 285,126 connections, generated from the Verilog. Zoom in
 - [GPU poster, module by module](docs/hardware/gpu-poster-modules.pdf) (PDF): all 134 module instances and 1,658 named wires
+- [Build History](docs/hardware/build-history.pdf) (PDF): every known-good build, 1 to 23: what each added, its timing, the board results and the power cycles, with the triangles a frame at 60 fps over time
 - [Console Wiring Guide](docs/hardware/wiring-guide.pdf) (PDF): how the SD card, the clock, the front-panel chip and the wireless chip connect to the board, wire by wire, with the board test results (the controllers themselves are in the Controllers Manual)
 - [3D Model Format](docs/models/model-format.pdf) (PDF): the path of a triangle from Blender to the GPU: the exporter's conversion rules, the .MDL file and its 64-byte records bit by bit, what is in a record and what is a command, and the VS Code model viewer
 
