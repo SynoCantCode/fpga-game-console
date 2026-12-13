@@ -6,7 +6,7 @@ import sys
 import time
 import pc_link
 
-USAGE = "usage: python send_file.py FOLDER FILE [FILE ...]   like  send_file.py MYGAME GAME.BIN ROCK.MDL"
+USAGE = "usage: python send_file.py FOLDER FILE [FILE ...]   like  send_file.py MYGAME GAME.BIN ROCK.TRR"
 
 
 # one file into the folder, true if the console wrote it

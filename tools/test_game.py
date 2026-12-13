@@ -1,11 +1,13 @@
 # AI generated
 # run a game on the console without saving it, for quick tests
-# usage: python test_game.py GAME.bin [SECONDS]
+# usage: python test_game.py GAME.bin [FILE ...] [SECONDS]
+# the files go into the folder first, the game is not saved
 import sys
 import time
 import pc_link
+import send_file
 
-USAGE = "usage: python test_game.py GAME.bin [SECONDS to watch]"
+USAGE = "usage: python test_game.py GAME.bin [FILE ...] [SECONDS to watch] [--folder NAME]   default folder TESTRUN"
 
 
 def main():
@@ -13,11 +15,26 @@ def main():
     if not args or args[0] in ("-h", "--help"):
         print(USAGE)
         return 1
+    folder = "TESTRUN"
+    if "--folder" in args:
+        at = args.index("--folder")
+        folder = args[at + 1]
+        del args[at:at + 2]
     game = open(args[0], "rb").read()
-    watch = int(args[1]) if len(args) > 1 else 20
+    watch = 20
+    files = []
+    for item in args[1:]:
+        if item.isdigit():
+            watch = int(item)
+        else:
+            files.append(item)
     with pc_link.open_port() as port:
+        for path in files:
+            if not send_file.send_one(port, folder, path):
+                return 1
         if not pc_link.knock(port, pc_link.TEST_KNOCK):
             return 1
+        port.write(pc_link.folder_bytes(folder))
         start = time.time()
         if not pc_link.send_data(port, game):
             return 1

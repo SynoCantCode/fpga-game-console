@@ -43,12 +43,12 @@ def dither(level, fmt):
 
 
 # 32 byte header: tag version bytes log2w log2h format spare spare
-def header(data_bytes, log2w, log2h, fmt):
-    return b"RTEX" + struct.pack("<7I", VERSION, data_bytes, log2w, log2h, fmt, 0, 0)
+def header(data_bytes, log2w, log2h, fmt, smooth):
+    return b"RTEX" + struct.pack("<7I", VERSION, data_bytes, log2w, log2h, fmt, smooth, 0)
 
 
 # build the file bytes and the preview
-def make(rgba, fmt, use_dither):
+def make(rgba, fmt, use_dither, smooth):
     h, w = rgba.shape[:2]
     log2w, log2h = w.bit_length() - 1, h.bit_length() - 1
     memory = {}; shown = None
@@ -64,7 +64,7 @@ def make(rgba, fmt, use_dither):
     data = bytearray(total * 32)
     for burst, value in memory.items():
         data[burst * 32:burst * 32 + 32] = value.to_bytes(32, "little")
-    return header(len(data), log2w, log2h, fmt) + bytes(data), shown
+    return header(len(data), log2w, log2h, fmt, smooth) + bytes(data), shown
 
 
 def main():
@@ -73,6 +73,7 @@ def main():
     parser.add_argument("--format", choices=sorted(FORMATS), help="565, 1555 or 4444 (default: from the picture's alpha)")
     parser.add_argument("--size", help="WxH: shrink or stretch to this first (powers of two, 8 .. 1024)")
     parser.add_argument("--dither", action="store_true", help="hide the bands in slow gradients")
+    parser.add_argument("--blocky", action="store_true", help="sharp pixels up close instead of smooth")
     parser.add_argument("--preview", help="write level 0 as the GPU will show it")
     args = parser.parse_args()
 
@@ -87,13 +88,14 @@ def main():
                  min(1024, max(8, 1 << round(np.log2(w)))), min(1024, max(8, 1 << round(np.log2(h))))))
     rgba = np.asarray(picture, dtype=np.int64)
     fmt = FORMATS[args.format] if args.format else pick_format(rgba)
-    data, shown = make(rgba, fmt, args.dither)
+    data, shown = make(rgba, fmt, args.dither, 0 if args.blocky else 1)
     with open(args.texture, "wb") as f: f.write(data)
     if args.preview: Image.fromarray(shown, "RGBA").save(args.preview)
     name = {v: k for k, v in FORMATS.items()}[fmt]
     log2w, log2h = w.bit_length() - 1, h.bit_length() - 1
-    print("%s: %d x %d, format %s, %d levels, %d bytes with the header%s"
-          % (args.texture, w, h, name, L.levels_of(log2w, log2h), len(data), ", dithered" if args.dither else ""))
+    print("%s: %d x %d, format %s, %d levels, %d bytes with the header%s%s"
+          % (args.texture, w, h, name, L.levels_of(log2w, log2h), len(data), ", dithered" if args.dither else "",
+             ", blocky" if args.blocky else ", smooth"))
 
 
 if __name__ == "__main__":

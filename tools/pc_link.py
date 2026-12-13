@@ -52,7 +52,7 @@ def folder_bytes(text):
     return name_bytes(text, 8)
 
 
-# the file name, 12 letters at most like ROCK.MDL
+# the file name, 12 letters at most like ROCK.TRR
 def file_bytes(text):
     return name_bytes(text, 12)
 
