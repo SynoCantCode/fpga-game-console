@@ -3,7 +3,11 @@
 # usage: python test_game.py GAME.bin [FILE ...] [SECONDS]
 # the files go into the folder first, the game is not saved
 import sys
+import os
 import time
+
+# pc_link is in helpers
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "helpers"))
 import pc_link
 import send_file
 

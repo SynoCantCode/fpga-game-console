@@ -1,7 +1,11 @@
 # AI generated
 # start a game that is on the console's game card, GAMES/FOLDER/GAME.BIN
 # usage: python run_game.py FOLDER [SECONDS]
+import os
 import sys
+
+# pc_link is in helpers
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "helpers"))
 import pc_link
 
 USAGE = "usage: python run_game.py FOLDER [SECONDS to watch]"

@@ -16,6 +16,7 @@ KIND_TRIANGLE = 2
 KIND_UV = 9
 SOLID = 0x07
 DEPTH_WRITE = 0x02
+HIDE_BACK = 0x08
 LIT = 0x10
 HAS_UV = 0x40
 WHITE = 0xFFFFFFFF
@@ -65,6 +66,18 @@ def convert_normal(n):
     return (x, y, z)
 
 
+# the normal of one corner of a triangle
+# a smooth face uses its corner's own normal so round things look round
+# a flat face keeps its face normal so edges stay sharp
+def corner_normal(mesh, tri, k):
+    if tri.use_smooth:
+        if hasattr(mesh, "corner_normals"):
+            value = mesh.corner_normals[tri.loops[k]]
+            return convert_normal(getattr(value, "vector", value))
+        return convert_normal(mesh.loops[tri.loops[k]].normal)
+    return convert_normal(tri.normal)
+
+
 # blender uv to console uv, 256 = one texel, v flipped
 def convert_uv(uv):
     u = round(uv.x * TEXTURE_WIDTH * 256)
@@ -77,6 +90,37 @@ def convert_uv(uv):
 
 
 
+# keeping uv small
+# the gpu loses accuracy on big uv, the picture tiles so whole tiles can come off
+# two tiles at a time keeps mirrored textures right too
+def near_zero(corners):
+    sizes = (TEXTURE_WIDTH * 256, TEXTURE_HEIGHT * 256)
+    moved = []
+    for axis in (0, 1):
+        period = 2 * sizes[axis]
+        low = min(uv[axis] for position, normal, uv in corners)
+        moved.append((low // period) * period)
+    return [(position, normal, (uv[0] - moved[0], uv[1] - moved[1])) for position, normal, uv in corners]
+
+
+# a triangle this many texels across still tears, it has to be cut up in blender
+WIDE_TEXELS = 1024
+
+
+def is_wide(corners):
+    for axis in (0, 1):
+        values = [uv[axis] for position, normal, uv in corners]
+        if max(values) - min(values) > WIDE_TEXELS * 256:
+            return True
+    return False
+
+
+def warn_wide(triangles):
+    count = sum(1 for corners in triangles if is_wide(corners))
+    if count:
+        print("export: warning, %d triangles span over %d texels and may tear, cut them into smaller ones" % (count, WIDE_TEXELS))
+
+
 # reading the triangles
 # every triangle as 3 corners in the order a c b
 # each corner is position normal uv
@@ -84,15 +128,16 @@ def read_triangles(mesh):
     uv_layer = mesh.uv_layers.active
     triangles = []
     for tri in mesh.loop_triangles:
-        normal = convert_normal(tri.normal)
         corners = []
         for k in (0, 2, 1):
+            normal = corner_normal(mesh, tri, k)
             position = convert_position(mesh.vertices[tri.vertices[k]].co)
             uv = (0, 0)
             if uv_layer is not None:
                 uv = convert_uv(uv_layer.data[tri.loops[k]].uv)
             corners.append((position, normal, uv))
-        triangles.append(corners)
+        triangles.append(near_zero(corners))
+    warn_wide(triangles)
     return triangles
 
 
@@ -176,19 +221,22 @@ def normal_field(n):
 
 # one 64 byte TRIANGLE record (like the command)
 # blend 0 solid, 1 see through, 2 add, 3 darken, alpha 255 = solid color
-def pack_triangle(corners, has_uv, blend=0, alpha=255):
+# rgb is the 24 bit color of all three corners, white unless the material has a color
+def pack_triangle(corners, has_uv, blend=0, alpha=255, rgb=WHITE & 0xFFFFFF, hide_back=False):
     words = []
     # words 0 to 8: the corners
     for position, normal, uv in corners:
         words.extend(position)
     # words 9 to 11: the colors
-    color = (alpha << 24) | (WHITE & 0xFFFFFF)
+    color = (alpha << 24) | rgb
     words.extend([color, color, color])
     # the 9 normals as 10 bit fields
     n = []
     for position, normal, uv in corners:
         n.extend(normal_field(value) for value in normal)
     switches = SOLID | LIT
+    if hide_back:
+        switches |= HIDE_BACK
     # see through triangles do not hide what is behind them
     if blend != 0:
         switches = switches & ~DEPTH_WRITE

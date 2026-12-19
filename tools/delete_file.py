@@ -1,7 +1,11 @@
 # AI generated
 # delete files from GAMES/FOLDER on the console's game card, or the empty folder itself
 # usage: python delete_file.py FOLDER [FILE ...]
+import os
 import sys
+
+# pc_link is in helpers
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "helpers"))
 import pc_link
 
 USAGE = "usage: python delete_file.py FOLDER [FILE ...]   no files = delete the folder, it has to be empty"

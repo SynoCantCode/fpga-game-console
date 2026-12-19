@@ -52,9 +52,10 @@ def folder_bytes(text):
     return name_bytes(text, 8)
 
 
-# the file name, 12 letters at most like ROCK.TRR
+# the file's path inside the game's folder, 40 letters at most, like ROCK.TRR or MODELS/LEVEL1/ROCK.TRR
+# the console makes any subfolder that is not there yet
 def file_bytes(text):
-    return name_bytes(text, 12)
+    return name_bytes(text.replace("\\", "/"), 40)
 
 
 # length, then at the fast speed the data and the sum of its bytes

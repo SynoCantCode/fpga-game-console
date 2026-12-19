@@ -1,18 +1,23 @@
 # AI generated
 # put files on the console's game card in GAMES/FOLDER, one after another
-# usage: python send_file.py FOLDER FILE [FILE ...]
+# usage: python send_file.py FOLDER FILE [FILE ...] [--into SUBFOLDER]
+#   --into puts the files in a subfolder of the game's folder, like --into MODELS/LEVEL1
 import os
 import sys
 import time
+
+# pc_link is in helpers
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "helpers"))
 import pc_link
 
-USAGE = "usage: python send_file.py FOLDER FILE [FILE ...]   like  send_file.py MYGAME GAME.BIN ROCK.TRR"
+USAGE = "usage: python send_file.py FOLDER FILE [FILE ...] [--into SUBFOLDER]   like  send_file.py MYGAME ROCK.MDL --into MODELS"
 
 
 # one file into the folder, true if the console wrote it
-def send_one(port, folder, path):
+# card_path is where it goes inside the game's folder, the file's own name when left out
+def send_one(port, folder, path, card_path=None):
     data = open(path, "rb").read()
-    name = os.path.basename(path)
+    name = card_path or os.path.basename(path)
     if not pc_link.knock(port, pc_link.FILE_KNOCK):
         return False
     port.write(pc_link.folder_bytes(folder))
@@ -35,9 +40,15 @@ def main():
         print(USAGE)
         return 1
     folder = args[0]
+    files = args[1:]
+    into = ""
+    if "--into" in files:
+        at = files.index("--into")
+        into = files[at + 1].strip("/\\") + "/"
+        files = files[:at] + files[at + 2:]
     with pc_link.open_port() as port:
-        for path in args[1:]:
-            if not send_one(port, folder, path):
+        for path in files:
+            if not send_one(port, folder, path, into + os.path.basename(path)):
                 return 1
     return 0
 

@@ -10,6 +10,8 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "hardware", "gpu", "test", "texture"))
 sys.path.insert(0, HERE)
+# the scripts only other scripts call are in helpers
+sys.path.insert(0, os.path.join(HERE, "helpers"))
 import texture_layout as L
 
 VERSION = 1
